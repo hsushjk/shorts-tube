@@ -1,0 +1,60 @@
+name: build
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check JavaScript syntax
+        run: |
+          for f in web/static/*.js tests/*.mjs; do
+            node --check "$f"
+          done
+
+      - name: Lint
+        run: cargo clippy --release --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --release
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/shortstube dist/
+          cp -r web dist/
+          cd dist
+          zip -r ../shorts-tube-linux-x86_64.zip shortstube web
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: shorts-tube-linux-x86_64
+          path: shorts-tube-linux-x86_64.zip
+          if-no-files-found: error

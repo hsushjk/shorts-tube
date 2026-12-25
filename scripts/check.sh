@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Development checks: JS syntax check, cargo test, and clippy when installed.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo "== node --check web/static/*.js =="
+for f in web/static/*.js; do node --check "$f"; done
+if [ -f tests/e2e.mjs ]; then node --check tests/e2e.mjs; fi
+echo "JS OK"
+
+echo "== cargo test =="
+cargo test --release
+
+if command -v cargo >/dev/null 2>&1; then
+  echo "== cargo clippy =="
+  if cargo clippy --version >/dev/null 2>&1; then
+    cargo clippy --release --all-targets -- -D warnings
+    echo "clippy OK"
+  else
+    echo "cargo-clippy not installed, skipping (install with: rustup component add clippy)"
+  fi
+fi
+echo "All checks passed"

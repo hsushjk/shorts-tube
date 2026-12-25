@@ -1,0 +1,516 @@
+/* Localization layer for shorts-tube.
+ * Follows the system language by default; built-in languages are Chinese and English.
+ * To add a language, add an entry under DICT (for example ja) with the same keys,
+ * then include the language code in the available list used by resolveLang(). */
+(function () {
+  "use strict";
+
+  const DICT = {
+    en: {
+      /* Common */
+      "全部": "All",
+      "搜索": "Search",
+      "返回": "Back",
+      "关闭": "Off",
+      "开启": "On",
+      "关闭弹窗": "Close",
+      "语言": "Language",
+      "主题": "Theme",
+      "浅色": "Light",
+      "深色": "Dark",
+      "跟随系统": "System",
+      "无痕": "Incognito",
+      "缩放": "Zoom",
+      "小": "Small",
+      "标准": "Standard",
+      "大": "Large",
+      "调试": "Debug",
+      "中文": "中文",
+      "足迹": "History",
+      "收藏": "Favorites",
+      "未登录": "Not signed in",
+      "登录后同步收藏与足迹": "Sign in to sync favorites and history",
+      "登录": "Sign in",
+      "注册": "Sign up",
+      "用户名": "Username",
+      "密码": "Password",
+      "退出登录": "Sign out",
+      "管理员": "Administrator",
+      "管理服务器": "Manage server",
+      "早上好": "Good morning",
+      "中午好": "Good afternoon",
+      "下午好": "Good afternoon",
+      "晚上好": "Good evening",
+      "晚安": "Good night",
+      "更多": "More",
+      "下载": "Download",
+      "弹幕": "Danmaku",
+      "倍速": "Speed",
+      "静音": "Mute",
+      "侧栏": "Sidebar",
+      "搜索视频": "Search videos",
+      "管理": "Manage",
+      "全选": "Select all",
+      "反选": "Invert",
+      "删除": "Delete",
+      "完成": "Done",
+      "上一页": "Previous",
+      "下一页": "Next",
+      "今天": "Today",
+      "昨天": "Yesterday",
+      "更早": "Earlier",
+      "暂无公告。": "No announcement.",
+      "提示": "Notice",
+
+      /* Search / lists */
+      "输入关键词，匹配标题和分类路径。": "Type a keyword to match titles and category paths.",
+      "搜索中…": "Searching…",
+      "搜索失败": "Search failed",
+      "清空搜索记录": "Clear search history",
+      "搜索记录": "Search history",
+      "登录后才能查看。": "Sign in to view.",
+      "登录后才能收藏": "Sign in to favorite",
+      "媒体库里还没有视频。": "No videos in the library yet.",
+      "媒体库里还没有视频。<br>在管理页里点「扫描媒体库」建立索引。": "No videos in the library yet.<br>Click “Scan library” on the admin page to build the index.",
+      "这个分类下没有视频。": "No videos in this category.",
+      "还没有收藏的视频。": "No favorites yet.",
+      "还没有观看记录。": "No watch history yet.",
+
+      /* Messages */
+      "开始下载": "Download started",
+      "弹幕已开启": "Danmaku on",
+      "弹幕已关闭": "Danmaku off",
+      "已登录": "Signed in",
+      "已注册": "Account created",
+      "已退出登录": "Signed out",
+      "登录失败": "Sign-in failed",
+      "请输入用户名和密码": "Enter username and password",
+      "该账号没有管理权限": "This account has no admin permission",
+      "已以管理员身份登录": "Signed in as administrator",
+      "执行失败：{msg}": "Failed to run: {msg}",
+      "已执行": "Executed",
+
+      /* Maintenance page */
+      "维护中": "Under maintenance",
+      "服务器正在维护，请稍后再试。": "The server is under maintenance. Please try again later.",
+      "管理员登录": "Admin sign in",
+      "管理员用户名": "Admin username",
+      "管理员登录后可以进入管理页面。": "After signing in as administrator you can open the admin page.",
+
+      /* Admin - tabs and overview */
+      "概览": "Overview",
+      "媒体库": "Libraries",
+      "成员": "Users",
+      "公告": "Announcement",
+      "维护": "Maintenance",
+      "品牌": "Branding",
+      "自定义按钮": "Custom button",
+      "服务器": "Server",
+      "加载中…": "Loading…",
+      "加载失败": "Failed to load",
+      "在线人数": "Online",
+      "视频": "Videos",
+      "版本": "Version",
+      "正常服务": "Online",
+      "正常运行": "Online",
+      "名称": "Name",
+      "图标": "Icon",
+      "（默认）": "(default)",
+      "默认": "Default",
+      "自定义": "Custom",
+      "运行": "Runtime",
+      "监听地址": "Listen address",
+      "数据目录": "Data directory",
+      "配置文件": "Config file",
+      "扫描状态": "Scan status",
+      "监听主机": "Host",
+      "端口": "Port",
+      "保存": "Save",
+      "已保存": "Saved",
+      "字幕": "Subtitles",
+      "关闭字幕": "Subtitles off",
+      "字幕：自动": "Subtitles: auto",
+      "转码中…": "Transcoding…",
+      "转码失败": "Transcode failed",
+      "转码失败，点击重试": "Transcode failed, click to retry",
+      "重试失败，请稍后再试": "Retry failed, please try again later",
+      "强制扫描": "Force scan",
+      "扫描已在进行中": "A scan is already running",
+      "请求参数不合法": "Invalid request parameters",
+      "请求体格式不正确": "Invalid request body",
+      "配置信息": "Configuration",
+
+      /* Admin - libraries */
+      "扫描媒体库": "Scan library",
+      "添加媒体库": "Add library",
+      "还没有媒体库。": "No libraries yet.",
+      "名称和路径不能为空": "Name and path are required",
+      "显示为分类名": "Shown as category name",
+      "这个名字会作为分类名显示在用户端。": "This name is shown to users as the category name.",
+      "目录": "Folder",
+      "服务器上的绝对路径，保存后自动扫描。": "Absolute path on the server. Scanned automatically after saving.",
+      "可见用户": "Visible to",
+      "留空 = 所有用户可见": "Empty = visible to all users",
+      "逗号分隔用户名，管理员始终可见。": "Comma-separated usernames; administrators always have access.",
+      "编辑": "Edit",
+      "保存修改": "Save changes",
+      "添加": "Add",
+      "取消": "Cancel",
+      "（路径不存在）": "(path not found)",
+      "所有用户可见": "Visible to all users",
+      "仅": "Visible to",
+      "可见": "only",
+      "媒体库已更新": "Library updated",
+      "媒体库已添加": "Library added",
+      "媒体库已删除": "Library deleted",
+      "保存失败": "Save failed",
+      "删除失败": "Delete failed",
+      "编辑媒体库": "Edit library",
+      "扫描中…": "Scanning…",
+
+      /* Admin - users */
+      "当前账号": "Current account",
+      "设为成员": "Make member",
+      "设为管理员": "Make admin",
+      "重置密码": "Reset password",
+      "添加成员": "Add user",
+      "2-24 个字符": "2-24 characters",
+      "至少 6 位": "At least 6 characters",
+      "角色": "Role",
+      "创建成员": "Create user",
+      "成员已创建": "User created",
+      "创建失败": "Failed to create",
+      "用户已删除": "User deleted",
+      "密码已重置": "Password reset",
+      "密码至少 6 位": "Password must be at least 6 characters",
+      "操作失败": "Operation failed",
+      "用户名不能为空，密码至少 6 位": "Username is required and password must be at least 6 characters",
+      "暂无成员。": "No users yet.",
+
+      /* Admin - announcement */
+      "内容": "Content",
+      "保存公告": "Save announcement",
+      "公告已保存": "Announcement saved",
+      "公告已清除": "Announcement cleared",
+      "留空则无公告。支持 HTML，例如：服务器将在今晚 <b>23:00</b> 维护。<br>预计持续 30 分钟。": "Empty = no announcement. HTML is supported, e.g. The server will be maintained tonight at <b>23:00</b>.<br>Expected to last 30 minutes.",
+      "以弹窗形式显示在推荐页（每个会话首次打开时显示一次，可关闭）。支持 <br>、<b>、<i>、<u>、<p>、<ul>/<li>、<a href> 等常用标签；脚本与样式会被过滤。": "Shown as a pop-up on the feed page (once per session, closable). Common HTML tags are supported: <br>, <b>, <i>, <u>, <p>, <ul>/<li>, <a href>…; scripts and styles are stripped.",
+
+      /* Admin - maintenance */
+      "维护模式": "Maintenance mode",
+      "当前状态": "Status",
+      "维护中（仅管理员可访问）": "Maintenance (administrators only)",
+      "正常服务中": "Online",
+      "关闭维护": "Disable maintenance",
+      "开启维护": "Enable maintenance",
+      "维护文案": "Maintenance message",
+      "显示在维护页；留空使用默认文案。": "Shown on the maintenance page; empty uses the default text.",
+      "例如：系统维护中，预计 30 分钟后恢复。": "e.g. The system is under maintenance and will be back in 30 minutes.",
+      "保存文案": "Save message",
+      "维护文案已保存": "Maintenance message saved",
+      "已开启维护模式": "Maintenance mode enabled",
+      "已关闭维护模式": "Maintenance mode disabled",
+      "开启后，普通用户只能看到维护页（logo + 品牌 + 维护中 + 文案），无法播放、搜索或登录。管理员不受影响。在维护页连击 logo 5 次可弹出管理员登录入口。": "When enabled, regular users only see the maintenance page (logo + brand + maintenance + message) and cannot play, search or sign in. Administrators are unaffected. Tap the logo 5 times on the maintenance page to reveal the admin sign-in.",
+
+      /* Admin - branding */
+      "保存品牌": "Save branding",
+      "品牌已保存": "Branding saved",
+      "清空名称恢复默认。": "Clear the name to restore the default.",
+      "上传图片会生成 192/512 的 PWA 图标与页面图标（最大 4MB）。": "Uploading an image generates 192/512 PWA icons and page icons (max 4 MB).",      "上传图片会生成 192/512 的 PWA 图标与页面图标（自动加圆角，最大 4MB）。": "Uploading an image generates 192/512 PWA icons and page icons (rounded corners applied, max 4 MB).",
+      "预览": "Preview",
+      "图片太大（最大 4MB）": "Image too large (max 4 MB)",
+
+      /* Admin - custom button */
+      "按钮文字": "Button label",
+      "例如：使用说明": "e.g. Help",
+      "动作": "Action",
+      "打开链接": "Open link",
+      "弹出 Markdown 窗口": "Open Markdown pop-up",
+      "执行 JavaScript": "Run JavaScript",
+      "链接在新标签页打开；Markdown 渲染在弹窗中；JavaScript 在浏览器中执行（谨慎使用）。": "Links open in a new tab; Markdown renders in a pop-up; JavaScript runs in the browser (use with caution).",
+      "状态": "Enabled",
+      "仅管理员可见": "Administrators only",
+      "否": "No",
+      "是": "Yes",
+      "按钮显示在侧边栏底部，默认关闭。": "The button appears at the bottom of the sidebar; disabled by default.",
+      "自定义按钮已保存": "Custom button saved",
+      "https://example.com 或 /static/page.html": "https://example.com or /static/page.html",
+      "在弹窗中渲染的 Markdown 文本，例如：\n# 使用说明\n- 第一条\n- 第二条": "Markdown text to render in the pop-up, e.g.\n# Help\n- First item\n- Second item",
+      "在浏览器中执行的 JavaScript 代码，例如：\nconsole.log('hello')": "JavaScript to run in the browser, e.g.\nconsole.log('hello')",
+
+      /* Admin - server / scan */
+      "保存到 config.toml，重启服务后生效。": "Saved to config.toml; takes effect after restart.",
+      "已保存，重启服务后生效": "Saved. Takes effect after restart.",
+      /* Account / registration */
+      "修改密码": "Change password",
+      "请输入原密码": "Enter your current password",
+      "请输入新密码（至少 6 位）": "Enter a new password (at least 6 characters)",
+      "密码已修改": "Password changed",
+      "修改失败": "Update failed",
+      "原密码不正确": "Current password is incorrect",
+      "新密码不能少于 6 位": "New password must be at least 6 characters",
+      "当前未开放注册": "Registration is currently closed",
+      "已开放注册": "Registration opened",
+      "启动画面": "Splash screen",
+      "已开启（进入时显示约 1 秒）": "Enabled (shown for about 1 second on entry)",
+      "已关闭": "Disabled",
+      "关闭启动画面": "Disable splash screen",
+      "开启启动画面": "Enable splash screen",
+      "启动画面显示 logo 与品牌名称约 1 秒，颜色跟随用户界面主题。": "The splash screen shows the logo and brand name for about one second and follows the active interface theme.",
+      "已开启启动画面": "Splash screen enabled",
+      "已关闭启动画面": "Splash screen disabled",
+      "已关闭注册": "Registration closed",
+      "已关闭注册（仅管理员可创建成员）": "Registration closed (only administrators can add members)",
+      "开放注册": "Open registration",
+      "关闭注册": "Close registration",
+      "请求过于频繁，请稍后再试": "Too many requests. Please try again later.",
+      "请填写有效的主机和端口": "Enter a valid host and port",
+      "启动失败": "Failed to start",
+      "正在扫描": "Scanning",
+      "扫描完成": "Scan complete",
+      "需要管理员权限": "Administrator permission required",
+      "请先登录": "Please sign in",
+      "登录后才能打开管理页": "Sign in to open the admin page",
+      "链接无效": "Invalid link",
+      "路径不存在或不是目录": "Folder does not exist or is not a directory",
+      "媒体库不存在": "Library not found",
+      "名称不能为空且不超过 40 字": "Name is required and must be at most 40 characters",
+      "视频不存在": "Video not found",
+      "图片解码失败": "Failed to decode image",
+      "用户不存在": "User not found",
+      "用户名已存在": "Username already exists",
+      "至少要保留一名管理员": "At least one administrator must remain",
+      "主机不能为空": "Host must not be empty",
+      "不能删除自己": "You cannot delete yourself",
+      "不能修改自己的角色": "You cannot change your own role",
+      "服务器维护中，请稍后再试": "The server is under maintenance. Please try again later.",
+      "正在开始扫描": "Starting scan",
+      "按钮类型不合法": "Invalid button type",
+      "按钮内容过长（最大 50000 字）": "Button content is too long (max 50000 characters)",
+      "请填写按钮名称": "Enter a button label",
+      "链接必须以 http://、https:// 或 / 开头": "The link must start with http://, https:// or /",
+      "刷新失败": "Refresh failed",
+      "无痕浏览": "Incognito browsing",
+      "界面缩放": "UI scale",
+      "弹幕字号": "Danmaku size",
+      "分区": "Section",
+      "分区：": "Section: ",
+      "这个分区下没有视频。": "No videos in this section.",
+      "输入关键词，匹配标题、分区或目录路径。": "Type a keyword to match title, section or folder path.",
+      "显示为分区名": "Shown as section name",
+      "这个名字会作为分区名显示在用户端。": "This name is shown to users as the section name.",
+      "无法识别的图片": "Unrecognized image",
+      "确认恢复默认图标？": "Reset to the default icon?",
+      "恢复默认图标": "Reset default icon",
+      "已恢复默认图标": "Default icon restored",
+      "确认重启服务？": "Restart the service?",
+      "确认关闭服务？": "Stop the service?",
+      "重启服务": "Restart service",
+      "关闭服务": "Stop service",
+      "正在重启…": "Restarting…",
+      "服务已重启": "Service restarted",
+      "重启失败，请检查服务日志": "Restart failed. Check the service logs.",
+      "服务已关闭": "Service stopped",
+      "服务已关闭，可在服务器主机上重新启动。": "Service stopped. You can start it again on the server host.",
+      "调试已开启": "Debug enabled",
+      "调试已关闭": "Debug disabled",
+      "留空则无公告。支持 Markdown，例如：**今晚 23:00** 维护，预计持续 30 分钟。": "Empty = no announcement. Supports Markdown, e.g.: **maintenance tonight at 23:00**, lasting 30 minutes.",
+      "以弹窗形式显示在推荐页（每个会话首次打开时显示一次，可关闭）。支持 Markdown 语法（标题、列表、粗体、链接、代码等）。": "Shown as a popup on the feed page (once per session, closable). Supports Markdown (headings, lists, bold, links, code, etc.).",
+      "名称过长（最多 40 字）": "Name too long (max 40 characters)",
+      "图片数据格式错误": "Invalid image data",
+      "只支持图片文件": "Only image files are supported",
+      "无权访问": "Access denied",
+      "偏好格式错误": "Invalid preferences format",
+      "没有弹幕文件": "No danmaku file",
+      "字幕轨道不存在": "Subtitle track not found",
+      "该轨道不是 ASS 弹幕": "This track is not an ASS danmaku file",
+      "该轨道不是 SRT/VTT 字幕": "This track is not an SRT/VTT subtitle",
+      "字幕文件不存在": "Subtitle file not found",
+      "该路径已在媒体库中": "This path is already in a library",
+      "该路径已在其他媒体库中": "This path is already in another library",
+      "用户名长度需为 2-24 字": "Username must be 2-24 characters",
+      "角色不合法": "Invalid role",
+      "端口不合法": "Invalid port",
+      "正在转码，请稍候": "Transcoding, please wait",
+      "正在转码或转码队列已满，请稍候": "Transcoding or transcode queue full, please wait",
+      "扫描完成，但媒体库「{names}」没有扫到任何视频（可能是磁盘未挂载或目录为空）。已保留原有索引。仍要把这些库里找不到的视频标记为缺失吗？": "Scan finished, but libraries \"{names}\" had no videos found (the disk may be unmounted or the folder is empty). The existing index was kept. Mark videos that were not found in these libraries as missing?",
+    },
+  };
+
+  /* Dynamic text rules (regex -> replacement) for text nodes containing numbers or names. */
+  const RULES = [
+    [/^第 (\d+) \/ (\d+) 页$/, (m) => `Page ${m[1]} / ${m[2]}`],
+    [/^字幕：(.+)$/, (m) => `Subtitles: ${m[1]}`],
+    [/^扫描中 (\d+) 条 · 新增 (\d+) · 更新 (\d+) · 移除 (\d+)$/, (m) => `Scanning ${m[1]} · added ${m[2]} · updated ${m[3]} · removed ${m[4]}`],
+    [/^扫描中 (\d+) 条 · 新增 (\d+) · 更新 (\d+) · 移除 (\d+) · 错误 (\d+)$/, (m) => `Scanning ${m[1]} · added ${m[2]} · updated ${m[3]} · removed ${m[4]} · errors ${m[5]}`],
+    [/^完成：新增 (\d+) · 更新 (\d+) · 移除 (\d+)$/, (m) => `Done: added ${m[1]} · updated ${m[2]} · removed ${m[3]}`],
+    [/^(\d+) 个视频$/, (m) => `${m[1]} videos`],
+    [/^删除\((\d+)\)$/, (m) => `Delete (${m[1]})`],
+    [/^已删除 (\d+) 条$/, (m) => `Deleted ${m[1]} item(s)`],
+    [/^没有找到「(.*)」相关的视频。$/, (m) => `No videos found for "${m[1]}".`],
+    [/^请求失败 \((\d+)\)$/, (m) => `Request failed (${m[1]})`],
+    [/^为「(.*)」设置新密码（至少 6 位）$/, (m) => `Set a new password for "${m[1]}" (at least 6 characters)`],
+    [/^删除媒体库「(.*)」？索引中该库的视频及收藏\/足迹会一并清理（磁盘文件不会动）。$/, (m) => `Delete library "${m[1]}"? Indexed videos, favorites and history of this library will be removed (files on disk are untouched).`],
+    [/^删除用户「(.*)」？其收藏和足迹也会一并删除。$/, (m) => `Delete user "${m[1]}"? Their favorites and history will be removed as well.`],
+    [/^错误 (\d+)$/, (m) => `errors ${m[1]}`],
+  ];
+
+  const available = ["zh", "en"];
+
+  function resolveLang() {
+    let pref = "system";
+    try { pref = (window.STPrefs && STPrefs.get().lang) || "system"; } catch (e) { /* ignore */ }
+    if (pref === "zh" || pref === "en") return pref;
+    const nav = (navigator.language || "zh-CN").toLowerCase();
+    return nav.indexOf("zh") === 0 ? "zh" : "en";
+  }
+
+  let cachedLang = resolveLang();
+
+  function t(zh, vars) {
+    let out = zh;
+    if (currentLang() !== "zh") {
+      const dict = DICT.en || {};
+      if (Object.prototype.hasOwnProperty.call(dict, zh)) {
+        out = dict[zh];
+      } else {
+        for (const [re, fn] of RULES) {
+          const m = zh.match(re);
+          if (m) { out = fn(m); break; }
+        }
+      }
+    }
+    if (vars) {
+      for (const k of Object.keys(vars)) {
+        out = out.replace(new RegExp("\\{" + k + "\\}", "g"), () => String(vars[k]));
+      }
+    }
+    return out;
+  }
+
+  function currentLang() {
+    const r = resolveLang();
+    if (r !== cachedLang) { cachedLang = r; }
+    return r;
+  }
+
+  const CJK = /[\u3400-\u9fff]/;
+  const origText = new WeakMap();
+  const origAttr = new WeakMap();
+  const SKIP_SEL = ".md-body, .ann-body, .ov-ann, pre, code, .res-title, .card-title, .dbg";
+
+  function translateStr(text) {
+    if (!CJK.test(text)) return text;
+    const dict = DICT.en || {};
+    if (Object.prototype.hasOwnProperty.call(dict, text)) return dict[text];
+    for (const [re, fn] of RULES) {
+      const m = text.match(re);
+      if (m) return fn(m);
+    }
+    return text;
+  }
+
+  function skipNode(node) {
+    const el = node.nodeType === 3 ? node.parentElement : node;
+    if (!el || !el.closest) return false;
+    return !!el.closest(SKIP_SEL);
+  }
+
+  function translateTextNode(node) {
+    if (skipNode(node)) return;
+    const raw = node.nodeValue;
+    if (!raw) return;
+    if (currentLang() === "en") {
+      if (!CJK.test(raw)) return;
+      if (!origText.has(node)) origText.set(node, raw);
+      const m = raw.match(/^(\s*)([\s\S]*?)(\s*)$/);
+      const core = m[2].replace(/\s+/g, " ");
+      const tr = translateStr(core);
+      if (tr !== core) {
+        const target = m[1] + tr + m[3];
+        if (target !== raw) node.nodeValue = target;
+      }
+    } else if (origText.has(node)) {
+      const orig = origText.get(node);
+      if (raw !== orig) node.nodeValue = orig;
+    }
+  }
+
+  function translateAttrs(el) {
+    if (!el || el.nodeType !== 1) return;
+    for (const attr of ["placeholder", "aria-label", "title"]) {
+      const val = el.getAttribute(attr);
+      if (val == null) continue;
+      let store = origAttr.get(el);
+      if (!store) { store = {}; origAttr.set(el, store); }
+      if (currentLang() === "en") {
+        if (!CJK.test(val)) continue;
+        if (!(attr in store)) store[attr] = val;
+        const tr = translateStr(val.trim());
+        if (tr !== val.trim()) el.setAttribute(attr, tr);
+      } else if (attr in store) {
+        if (val !== store[attr]) el.setAttribute(attr, store[attr]);
+      }
+    }
+  }
+
+  function walkAll(root, fn) {
+    if (!root) return;
+    if (root.nodeType === 3) { fn(root); return; }
+    if (root.nodeType === 1) fn(root);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+      acceptNode(n) {
+        return skipNode(n) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let n;
+    while ((n = walker.nextNode())) fn(n);
+  }
+
+  function translateAny(node) {
+    if (node.nodeType === 3) translateTextNode(node);
+    else if (node.nodeType === 1) translateAttrs(node);
+  }
+
+  let observer = null;
+  function ensureObserver() {
+    if (observer || !document.body) return;
+    observer = new MutationObserver((muts) => {
+      for (const m of muts) {
+        if (m.type === "childList") {
+          m.addedNodes.forEach((n) => { if (n.isConnected) walkAll(n, translateAny); });
+        } else if (m.type === "characterData") {
+          if (m.target.isConnected && m.target.parentElement) translateTextNode(m.target);
+        } else if (m.type === "attributes") {
+          translateAttrs(m.target);
+        }
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ["placeholder", "aria-label", "title"],
+    });
+  }
+
+  function applyLanguage() {
+    const lang = resolveLang();
+    cachedLang = lang;
+    document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+    if (!document.body) return;
+    ensureObserver();
+    walkAll(document.body, translateAny);
+  }
+
+  window.t = t;
+  window.applyLanguage = applyLanguage;
+  window.STI18N = { t, applyLanguage, resolveLang, currentLang, langs: () => available.slice() };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => { ensureObserver(); applyLanguage(); });
+  } else {
+    ensureObserver();
+    applyLanguage();
+  }
+})();

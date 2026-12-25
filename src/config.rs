@@ -1,0 +1,193 @@
+//! Configuration loading for server, branding, libraries, and media.
+//! All values come from config.toml; branding changes do not require recompilation.
+
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Config {
+    #[serde(default)]
+    pub server: Server,
+    #[serde(default)]
+    pub branding: Branding,
+    #[serde(default)]
+    pub libraries: Vec<Library>,
+    #[serde(default)]
+    pub media: Media,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Server {
+    #[serde(default = "default_host")]
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    /// Data directory (SQLite, thumbnails, uploaded brand assets). Defaults to ./data.
+    #[serde(default = "default_data_dir")]
+    pub data_dir: String,
+    /// Trust X-Forwarded-For from a reverse proxy so rate limiting uses the real client IP.
+    /// Enable only behind a trusted proxy; keep false for direct exposure.
+    #[serde(default)]
+    pub trust_proxy: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Branding {
+    #[serde(default = "default_name")]
+    pub name: String,
+    #[serde(default)]
+    pub tagline: String,
+    #[serde(default)]
+    pub logo: String,
+    #[serde(default)]
+    pub icon: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Library {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    /// Allowed usernames. Empty = all signed-in users; administrators always have access.
+    #[serde(default)]
+    pub allowed_users: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Media {
+    #[serde(default = "default_exts")]
+    pub extensions: Vec<String>,
+    #[serde(default = "default_thumb_width")]
+    pub thumb_width: u32,
+    #[serde(default = "default_thumb_workers")]
+    pub thumb_workers: usize,
+    #[serde(default = "default_ass")]
+    pub ass_enabled: bool,
+    /// Optional on-demand transcoding: containers browsers cannot play directly (mkv, avi, flv, ts, ...)
+    /// are converted to H.264/AAC MP4 on first playback and cached under data/transcode/.
+    /// When enabled, include those container extensions in `extensions`.
+    #[serde(default)]
+    pub transcode: bool,
+    /// Maximum output height in pixels for transcoded video (default: 720).
+    #[serde(default = "default_transcode_height")]
+    pub transcode_height: u32,
+}
+
+fn default_host() -> String { "0.0.0.0".into() }
+fn default_port() -> u16 { 7879 }
+fn default_data_dir() -> String { "data".into() }
+fn default_name() -> String { "Shorts Tube".into() }
+fn default_thumb_width() -> u32 { 480 }
+fn default_thumb_workers() -> usize { 2 }
+fn default_ass() -> bool { true }
+fn default_transcode_height() -> u32 { 720 }
+fn default_exts() -> Vec<String> {
+    // Browser-playable containers plus common containers available with on-demand transcoding.
+    [
+        "mp4", "m4v", "webm", "mov", "mkv", "avi", "flv", "ts", "m2ts", "mpg", "mpeg", "wmv",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+impl Default for Server {
+    fn default() -> Self {
+        Server {
+            host: default_host(),
+            port: default_port(),
+            data_dir: default_data_dir(),
+            trust_proxy: false,
+        }
+    }
+}
+impl Default for Branding {
+    fn default() -> Self {
+        Branding {
+            name: default_name(),
+            tagline: String::new(),
+            logo: String::new(),
+            icon: String::new(),
+        }
+    }
+}
+impl Default for Media {
+    fn default() -> Self {
+        Media {
+            extensions: default_exts(),
+            thumb_width: default_thumb_width(),
+            thumb_workers: default_thumb_workers(),
+            ass_enabled: default_ass(),
+            transcode: false,
+            transcode_height: default_transcode_height(),
+        }
+    }
+}
+
+impl Config {
+    pub fn load(path: &Path) -> anyhow::Result<Self> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| anyhow::anyhow!("读取配置 {} 失败: {e}", path.display()))?;
+        let cfg: Config = toml::from_str(&raw)
+            .map_err(|e| anyhow::anyhow!("解析配置 {} 失败: {e}", path.display()))?;
+        Ok(cfg)
+    }
+
+    pub fn data_dir(&self) -> PathBuf { PathBuf::from(&self.server.data_dir) }
+
+    /// Writes config.toml back atomically while preserving comments and layout.
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        let existing = std::fs::read_to_string(path).unwrap_or_default();
+        let mut doc: toml_edit::DocumentMut = existing
+            .parse()
+            .map_err(|e| anyhow::anyhow!("解析配置失败: {e}"))?;
+        {
+            let srv = doc
+                .entry("server")
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+            let t = srv
+                .as_table_mut()
+                .ok_or_else(|| anyhow::anyhow!("server 配置不是表"))?;
+            t["host"] = toml_edit::value(self.server.host.clone());
+            t["port"] = toml_edit::value(self.server.port as i64);
+            if t.contains_key("data_dir") || self.server.data_dir != default_data_dir() {
+                t["data_dir"] = toml_edit::value(self.server.data_dir.clone());
+            }
+        }
+        {
+            let mut old: Vec<toml_edit::Table> = doc
+                .get("libraries")
+                .and_then(|i| i.as_array_of_tables())
+                .map(|a| a.iter().cloned().collect())
+                .unwrap_or_default();
+            let mut aot = toml_edit::ArrayOfTables::new();
+            for lib in &self.libraries {
+                let mut table = old
+                    .iter()
+                    .position(|t| t.get("id").and_then(|v| v.as_str()) == Some(lib.id.as_str()))
+                    .map(|i| old.remove(i))
+                    .unwrap_or_else(toml_edit::Table::new);
+                table["id"] = toml_edit::value(lib.id.clone());
+                table["name"] = toml_edit::value(lib.name.clone());
+                table["path"] = toml_edit::value(lib.path.clone());
+                let mut arr = toml_edit::Array::new();
+                for u in &lib.allowed_users {
+                    arr.push(u.clone());
+                }
+                table["allowed_users"] = toml_edit::value(arr);
+                aot.push(table);
+            }
+            doc["libraries"] = toml_edit::Item::ArrayOfTables(aot);
+        }
+        let text = doc.to_string();
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    pub fn accepted_ext(&self, ext: &str) -> bool {
+        let e = ext.to_ascii_lowercase();
+        self.media.extensions.iter().any(|x| x.eq_ignore_ascii_case(&e))
+    }
+}

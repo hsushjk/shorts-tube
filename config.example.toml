@@ -1,0 +1,66 @@
+# Example configuration for shorts-tube.
+# Copy to config.toml, adjust as needed, and restart the service. No rebuild is required.
+# Brand name and logo are normally changed from the admin page (Server -> Branding), which
+# stores them in the database and data/brand/. Values here are defaults and fallbacks.
+
+[server]
+host = "0.0.0.0"
+port = 7879
+# Directory for SQLite, thumbnails, brand assets, and transcode cache.
+# Relative paths are resolved against the process working directory.
+data_dir = "data"
+# Set to true only behind a trusted reverse proxy (Nginx, Caddy, ...). Login and registration
+# rate limits and access logs then use the first address in X-Forwarded-For. Keep false when
+# directly exposed; otherwise clients can spoof the header to bypass rate limits.
+trust_proxy = false
+
+[branding]
+# Default display name (sidebar header and PWA name). Can be overridden from the admin page.
+name = "Shorts Tube"
+# Short tagline shown under the name; leave empty to hide.
+tagline = ""
+# Optional default logo URL (starting with / or http). Empty uses the built-in monochrome icon.
+logo = ""
+# Optional explicit favicon/PWA icon URL. Empty uses the built-in icon.
+icon = ""
+# The theme accent color was removed; the interface uses monochrome styling only and
+# legacy accent fields are ignored. Announcements, maintenance text, custom button, and
+# open-registration settings live in the database and are edited in the admin page.
+
+# ---- Media libraries ----
+# Each [[libraries]] entry is an independent library, shown to users as a section.
+# Once created, do not change id: the index, likes, and watch history are keyed by it.
+# allowed_users = [] makes the library visible to all signed-in users and to anonymous
+# visitors; otherwise only listed users and administrators can access it. Administrators
+# always have access to every library.
+
+[[libraries]]
+id = "shorts"
+name = "Shorts"
+path = "/srv/videos/shorts"
+allowed_users = []
+
+# Example of a restricted library:
+# [[libraries]]
+# id = "guest"
+# name = "Guest"
+# path = "/srv/videos/guest"
+# allowed_users = ["alice"]
+
+[media]
+# Video extensions included in scanning (browser-playable containers plus common containers
+# that can be transcoded).
+extensions = ["mp4", "m4v", "webm", "mov", "mkv", "avi", "flv", "ts", "m2ts", "mpg", "mpeg", "wmv"]
+# Thumbnail width in pixels.
+thumb_width = 480
+# Background thumbnail worker threads; 0 disables warm-up and generates all covers on demand.
+thumb_workers = 2
+# Probe same-name .ass danmaku sidecars (.srt and .vtt subtitles are always collected).
+ass_enabled = true
+# On-demand transcoding (disabled by default): containers browsers cannot play directly
+# are converted in the background with ffmpeg to H.264/AAC MP4 and cached under
+# data/transcode/. Subsequent requests read the cache. Requires ffmpeg with libx264 and
+# aac; ensure the containers above are listed in extensions.
+transcode = false
+# Maximum output height in pixels; aspect ratio is preserved.
+transcode_height = 720

@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="theme-color" content="#0d1117" />
+<title>Shorts</title>
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml" />
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png" />
+<link rel="stylesheet" href="/static/style.css" />
+<script src="/static/prefs.js"></script>
+<script src="/static/i18n.js"></script>
+</head>
+<body>
+
+<div class="splash" id="splash" hidden aria-hidden="true">
+  <img class="splash-logo" id="splashLogo" src="/static/icons/icon.svg" alt="" />
+  <div class="splash-name" id="splashName">Shorts Tube</div>
+</div>
+
+<div class="app" id="app">
+
+  <aside class="side" id="side" aria-hidden="true">
+    <div class="side-inner" id="sideInner"></div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <button class="tb-btn" id="menuBtn" aria-label="侧栏" data-i18n-aria="侧栏">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M3 12h13M3 18h18" /></svg>
+      </button>
+      <button class="tb-cat" id="catBtn" aria-haspopup="true" aria-expanded="false">
+        <span class="cat-pre" data-i18n="分区：">分区：</span>
+        <span id="catLabel" data-i18n="全部">全部</span>
+        <svg class="caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" /></svg>
+      </button>
+      <button class="tb-btn" id="searchBtn" aria-label="搜索" data-i18n-aria="搜索">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M16.5 16.5L21 21" /></svg>
+      </button>
+    </header>
+
+    <div class="drawer" id="drawer" hidden>
+      <div class="drawer-list" id="drawerList"></div>
+    </div>
+
+    <section class="view" id="viewFeed">
+      <div class="feed-scroll" id="feedScroll">
+        <div class="feed-inner" id="feedInner"></div>
+      </div>
+      <div class="feed-empty" id="feedEmpty" hidden></div>
+    </section>
+
+    <section class="view" id="viewSearch" hidden>
+      <div class="subbar">
+        <button class="tb-btn" id="searchBack" aria-label="返回" data-i18n-aria="返回">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+        </button>
+        <input id="searchInput" type="search" placeholder="搜索视频" data-i18n-ph="搜索视频" enterkeyhint="search" autocomplete="off" />
+        <button class="btn-ink" id="searchGo" data-i18n="搜索">搜索</button>
+      </div>
+      <div class="search-hist" id="searchHist" hidden></div>
+      <div class="list-page">
+        <div class="grid-body" id="searchBody"></div>
+        <div class="pager" id="searchPager" hidden></div>
+      </div>
+    </section>
+
+    <section class="view" id="viewList" hidden>
+      <div class="subbar">
+        <button class="tb-btn" id="listBack" aria-label="返回" data-i18n-aria="返回">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+        </button>
+        <h2 class="subbar-title" id="listTitle">收藏</h2>
+        <div class="subbar-tools" id="listTools"></div>
+      </div>
+      <div class="list-page">
+        <div class="grid-body" id="listBody"></div>
+        <div class="pager" id="listPager" hidden></div>
+      </div>
+    </section>
+
+    <section class="view" id="viewAdmin" hidden>
+      <div class="subbar">
+        <button class="tb-btn" id="adminBack" aria-label="返回" data-i18n-aria="返回">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
+        </button>
+        <h2 class="subbar-title" data-i18n="管理服务器">管理服务器</h2>
+      </div>
+      <div class="admin-body" id="adminBody"></div>
+    </section>
+
+    <section class="view" id="viewMaint" hidden>
+      <div class="maint-box">
+        <button class="maint-logo-btn" id="maintLogoBtn" type="button" aria-label="logo">
+          <img id="maintLogo" class="maint-logo" src="/static/icons/icon.svg" alt="" />
+        </button>
+        <div class="maint-brand" id="maintBrand">Shorts Tube</div>
+        <h1 class="maint-title" data-i18n="维护中">维护中</h1>
+        <p class="maint-text" id="maintText"></p>
+        <div class="maint-login" id="maintLogin" hidden>
+          <div class="auth-form">
+            <input id="maintUser" placeholder="管理员用户名" data-i18n-ph="管理员用户名" autocomplete="username" />
+            <input id="maintPass" type="password" placeholder="密码" data-i18n-ph="密码" autocomplete="current-password" />
+            <button class="btn-ink" id="maintBtn" data-i18n="管理员登录">管理员登录</button>
+          </div>
+          <p class="hint" data-i18n="管理员登录后可以进入管理页面。">管理员登录后可以进入管理页面。</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+</div>
+
+<div class="ann-modal" id="annModal" hidden role="dialog" aria-modal="true">
+  <div class="ann-card" id="annCard">
+    <div class="ann-head">
+      <span class="ann-tag" data-i18n="公告">公告</span>
+      <button class="ann-x" id="annClose" aria-label="关闭弹窗" data-i18n-aria="关闭弹窗">×</button>
+    </div>
+    <div class="ann-body" id="annBody"></div>
+  </div>
+</div>
+
+<div class="ann-modal" id="langSheet" hidden role="dialog" aria-modal="true">
+  <div class="ann-card sheet-card">
+    <div class="ann-head">
+      <span class="ann-tag" data-i18n="语言">语言</span>
+      <button class="ann-x" id="langClose" aria-label="关闭弹窗" data-i18n-aria="关闭弹窗">×</button>
+    </div>
+    <div class="sheet-list" id="langList"></div>
+  </div>
+</div>
+
+<div class="md-modal" id="mdModal" hidden role="dialog" aria-modal="true">
+  <div class="md-card" id="mdCard">
+    <div class="md-head">
+      <span class="md-title" id="mdTitle"></span>
+      <button class="ann-x" id="mdClose" aria-label="关闭弹窗" data-i18n-aria="关闭弹窗">×</button>
+    </div>
+    <div class="md-body" id="mdBody"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/static/app-core.js"></script>
+<script src="/static/app-player.js"></script>
+<script src="/static/app-lists.js"></script>
+<script src="/static/app-admin.js"></script>
+<script src="/static/app-ass.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

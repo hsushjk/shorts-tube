@@ -1,0 +1,356 @@
+use super::*;
+
+
+pub(super) async fn api_libraries(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    let user = current_user(&st, &h);
+    let libs = st
+        .visible_libraries(user.as_ref())
+        .iter()
+        .map(|l| json!({
+            "id": l.id,
+            "name": l.name,
+            "videos": st.db.media_count(&l.id).unwrap_or(0),
+            "root_exists": StdPath::new(&l.path).exists(),
+        }))
+        .collect::<Vec<_>>();
+    Json(json!({ "libraries": libs })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct FeedQuery {
+    /// Shuffle seed (u32, exactly representable in JS); randomly generated when omitted and returned in the response.
+    seed: Option<u32>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    /// Cursor (`{rank}:{id}` from the previous response's next_cursor); when set, offset is
+    /// ignored and results resume after it.
+    cursor: Option<String>,
+    library: Option<String>,
+    /// Restrict to this folder and its subdirectories; omitted or empty = all.
+    folder: Option<String>,
+}
+
+pub(super) fn parse_cursor(raw: &str) -> Option<(i64, i64)> {
+    let (r, i) = raw.split_once(':')?;
+    Some((r.parse::<i64>().ok()?, i.parse::<i64>().ok()?))
+}
+
+pub(super) async fn api_feed(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<FeedQuery>) -> Response {
+    let user = current_user(&st, &h);
+    let cfg = st.config();
+    let allowed: Vec<String> = st
+        .visible_libraries(user.as_ref())
+        .iter()
+        .filter(|l| q.library.as_deref().map(|x| x == l.id).unwrap_or(true))
+        .map(|l| l.id.clone())
+        .collect();
+    let cursor = match q.cursor.as_deref() {
+        Some(raw) => match parse_cursor(raw) {
+            Some(c) if q.seed.is_some() => Some(c),
+            _ => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": "请求参数不合法" }))).into_response();
+            }
+        },
+        None => None,
+    };
+    let seed = q.seed.unwrap_or_else(|| fastrand::u32(..));
+    let limit = q.limit.unwrap_or(20).clamp(1, 60);
+    let offset = q.offset.unwrap_or(0);
+    // Folder scope: an empty string means no filtering (all).
+    let folder = q.folder.as_deref().filter(|f| !f.is_empty());
+    let result = match cursor {
+        Some(after) => st.db.feed_page_after(&allowed, folder, seed, limit, after),
+        None => st.db.feed_page(&allowed, folder, seed, limit, offset),
+    };
+    match result {
+        Ok(rows) => {
+            let full = rows.len() == limit;
+            let next_cursor = if full {
+                rows.last().map(|v| format!("{}:{}", media_rank(seed, v.id), v.id))
+            } else {
+                None
+            };
+            let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
+            fill_progress(&st, user.as_ref(), &mut page);
+            Json(json!({ "videos": page, "seed": seed, "next_cursor": next_cursor })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct SearchQuery {
+    q: String,
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+pub(super) async fn api_search(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<SearchQuery>) -> Response {
+    let user = current_user(&st, &h);
+    let cfg = st.config();
+    let allowed: Vec<String> = st.visible_libraries(user.as_ref()).iter().map(|l| l.id.clone()).collect();
+    let needle = q.q.trim().to_lowercase();
+    if needle.is_empty() {
+        return Json(json!({ "videos": [], "total": 0 })).into_response();
+    }
+    // Convert libraries matched by name into an id list for SQL filtering.
+    let name_hit_libs: Vec<String> = cfg
+        .libraries
+        .iter()
+        .filter(|l| l.name.to_lowercase().contains(&needle))
+        .map(|l| l.id.clone())
+        .collect();
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0);
+    match st.db.search_page(&allowed, &name_hit_libs, &needle, limit, offset) {
+        Ok((rows, total)) => {
+            let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
+            fill_progress(&st, user.as_ref(), &mut page);
+            Json(json!({ "videos": page, "total": total })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_folders(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    let user = current_user(&st, &h);
+    let cfg = st.config();
+    let allowed: Vec<String> = st.visible_libraries(user.as_ref()).iter().map(|l| l.id.clone()).collect();
+    let counts = match st.db.folder_counts(&allowed) {
+        Ok(r) => r,
+        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    };
+    // (library_id, folder) -> direct video count in the folder.
+    let mut direct: std::collections::BTreeMap<(String, String), i64> = Default::default();
+    for (lib, folder, count) in counts {
+        direct.insert((lib, folder), count);
+    }
+    // Folder tree: each folder's total = its own count + all descendant counts.
+    let mut out = Vec::new();
+    for ((lib, folder), count) in direct.iter() {
+        let lib_name = cfg
+            .libraries
+            .iter()
+            .find(|l| l.id == *lib)
+            .map(|l| l.name.clone())
+            .unwrap_or_else(|| lib.clone());
+        let prefix = format!("{}/", folder);
+        let total: i64 = direct
+            .iter()
+            .filter(|((l2, f2), _)| l2 == lib && (f2 == folder || (f2.starts_with(&prefix) && !folder.is_empty())))
+            .map(|(_, c)| *c)
+            .sum();
+        let name = if folder.is_empty() {
+            lib_name.clone()
+        } else {
+            folder.rsplit('/').next().unwrap_or(folder).to_string()
+        };
+        out.push(json!({
+            "library_id": lib,
+            "library_name": lib_name,
+            "name": name,
+            "path": folder,
+            "parent": if folder.contains('/') {
+                folder.rsplit_once('/').map(|(p, _)| p.to_string()).unwrap_or_default()
+            } else {
+                String::new()
+            },
+            "direct": count,
+            "total": total,
+        }));
+    }
+    Json(json!({ "folders": out })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct CategoryQuery {
+    folder: String,
+    library: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+    seed: Option<u32>,
+}
+
+pub(super) async fn api_category(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<CategoryQuery>) -> Response {
+    let user = current_user(&st, &h);
+    let cfg = st.config();
+    let allowed: Vec<String> = st
+        .visible_libraries(user.as_ref())
+        .iter()
+        .filter(|l| q.library.as_deref().map(|x| x == l.id).unwrap_or(true))
+        .map(|l| l.id.clone())
+        .collect();
+    let seed = q.seed.unwrap_or_else(|| fastrand::u32(..));
+    let limit = q.limit.unwrap_or(20).clamp(1, 60);
+    let offset = q.offset.unwrap_or(0);
+    // An empty string denotes the library root (direct files); otherwise match the subtree.
+    match st.db.feed_page(&allowed, Some(q.folder.as_str()), seed, limit, offset) {
+        Ok(rows) => {
+            let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
+            fill_progress(&st, user.as_ref(), &mut page);
+            Json(json!({ "videos": page, "seed": seed })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct LikesQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+pub(super) async fn api_likes(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<LikesQuery>) -> Response {
+    let Some(user) = current_user(&st, &h) else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
+    };
+    let cfg = st.config();
+    let allowed: Vec<String> = st.visible_libraries(Some(&user)).iter().map(|l| l.id.clone()).collect();
+    let limit = q.limit.unwrap_or(24).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0);
+    let total = st.db.liked_count(user.id, &allowed).unwrap_or(0);
+    match st.db.liked_media_page(user.id, &allowed, limit, offset) {
+        Ok(rows) => {
+            let mut videos: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
+            fill_progress(&st, Some(&user), &mut videos);
+            Json(json!({ "videos": videos, "total": total, "limit": limit, "offset": offset })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct HistoryQuery {
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+pub(super) async fn api_history(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<HistoryQuery>) -> Response {
+    let Some(user) = current_user(&st, &h) else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
+    };
+    let cfg = st.config();
+    let allowed: Vec<String> = st.visible_libraries(Some(&user)).iter().map(|l| l.id.clone()).collect();
+    let limit = q.limit.unwrap_or(24).clamp(1, 200);
+    let offset = q.offset.unwrap_or(0);
+    let total = st.db.view_count(user.id, &allowed).unwrap_or(0);
+    match st.db.viewed_media_page(user.id, &allowed, limit, offset) {
+        Ok(rows) => {
+            let mut dtos: Vec<VideoDto> = rows
+                .into_iter()
+                .map(|(v, ts)| {
+                    let mut dto = to_dto(&cfg, v);
+                    dto.viewed_at = Some(ts);
+                    dto
+                })
+                .collect();
+            fill_progress(&st, Some(&user), &mut dtos);
+            let videos: Vec<serde_json::Value> = dtos
+                .into_iter()
+                .map(|dto| serde_json::to_value(dto).unwrap())
+                .collect();
+            Json(json!({ "videos": videos, "total": total, "limit": limit, "offset": offset })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct DeleteReq {
+    ids: Vec<i64>,
+}
+
+pub(super) async fn api_likes_delete(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+    ApiJson(req): ApiJson<DeleteReq>,
+) -> Response {
+    let Some(user) = current_user(&st, &h) else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
+    };
+    let allowed: Vec<String> = st
+        .visible_libraries(Some(&user))
+        .iter()
+        .map(|l| l.id.clone())
+        .collect();
+    match st.db.delete_likes(user.id, &req.ids) {
+        Ok(n) => Json(json!({
+            "deleted": n,
+            "likes": st.db.liked_count(user.id, &allowed).unwrap_or(0)
+        }))
+        .into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_history_delete(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+    ApiJson(req): ApiJson<DeleteReq>,
+) -> Response {
+    let Some(user) = current_user(&st, &h) else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
+    };
+    match st.db.delete_views(user.id, &req.ids) {
+        Ok(n) => Json(json!({ "deleted": n })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub(super) struct LikeReq {
+    media_id: i64,
+}
+
+pub(super) async fn api_media_one(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
+    let user = current_user(&st, &h);
+    let cfg = st.config();
+    match authorized_media(&st, user.as_ref(), id) {
+        Some((media, _)) => {
+            let mut one = vec![to_dto(&cfg, media)];
+            fill_progress(&st, user.as_ref(), &mut one);
+            Json(json!({ "video": one.remove(0) })).into_response()
+        }
+        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response(),
+    }
+}
+
+pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJson(req): ApiJson<LikeReq>) -> Response {
+    let Some(user) = current_user(&st, &h) else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
+    };
+    let Ok(Some(media)) = st.db.get_media(req.media_id) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
+    };
+    // Likes are only allowed on videos from visible libraries.
+    let visible: Vec<String> = st.visible_libraries(Some(&user)).iter().map(|l| l.id.clone()).collect();
+    if !visible.contains(&media.library_id) {
+        return (StatusCode::FORBIDDEN, Json(json!({ "error": "无权访问" }))).into_response();
+    }
+    match st.db.toggle_like(user.id, req.media_id) {
+        Ok(liked) => Json(json!({ "liked": liked })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJson(req): ApiJson<LikeReq>) -> Response {
+    if let Some(user) = current_user(&st, &h) {
+        // Only record videos visible to the user; invisible or nonexistent ids are ignored.
+        let visible: Vec<String> = st
+            .visible_libraries(Some(&user))
+            .iter()
+            .map(|l| l.id.clone())
+            .collect();
+        if let Ok(Some(media)) = st.db.get_media(req.media_id) {
+            if visible.iter().any(|id| id == &media.library_id) {
+                let _ = st.db.record_view(user.id, req.media_id);
+            }
+        }
+    }
+    Json(json!({ "ok": true })).into_response()
+}
+
+pub(super) async fn api_announcement(State(st): State<Arc<AppState>>) -> Response {
+    let text = st.db.get_setting("announcement").ok().flatten().unwrap_or_default();
+    Json(json!({ "text": text })).into_response()
+}

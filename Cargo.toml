@@ -1,0 +1,30 @@
+[package]
+name = "shorts-tube"
+version = "0.1.0"
+edition = "2021"
+description = "Local-first short video streaming server with persistent media index"
+license = "GPL-2.0-only"
+
+[[bin]]
+name = "shortstube"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8" }
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+toml_edit = "0.22"
+argon2 = "0.5"
+rand = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono = "0.4"
+anyhow = "1"
+tokio-util = { version = "0.7", features = ["io"] }
+fastrand = "2"
+base64 = "0.22"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
