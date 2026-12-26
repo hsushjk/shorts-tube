@@ -111,6 +111,9 @@ function renderAdmOverview(pane, data) {
 }
 
 function renderAdmLibraries(pane, data) {
+  const allowedQuality = [1080, 720, 480, 360];
+  const rawQuality = Number(data.settings.transcode_height ?? 720);
+  const quality = String(allowedQuality.reduce((a, b) => (Math.abs(b - rawQuality) < Math.abs(a - rawQuality) ? b : a), 720));
   const libs = data.libs.libraries || [];
   const editLib = state.adminEditingLib ? libs.find((l) => l.id === state.adminEditingLib) : null;
   const showForm = !!editLib || !!state.adminLibForm;
@@ -171,7 +174,7 @@ function renderAdmLibraries(pane, data) {
           <label for="libExt">视频扩展名</label>
           <div class="adm-fctl">
             <input id="libExt" class="field" value="${escapeHtml((data.settings.extensions || []).join(", "))}" />
-            <span class="hint">扫描时识别的扩展名，逗号分隔。开启转码后可加入 mkv、avi、flv、ts 等容器。</span>
+            <span class="hint">扫描时识别的扩展名，逗号分隔。</span>
           </div>
         </div>
         <div class="adm-frow">
@@ -196,7 +199,7 @@ function renderAdmLibraries(pane, data) {
               <span class="time-sep">至</span>
               <input id="libEnd" class="field" type="time" value="${escapeHtml(data.settings.transcode_end || "06:00")}" />
             </div>
-            <span class="hint">本地时间；开始晚于结束表示跨夜，例如 23:00 至 06:00。</span>
+            <span class="hint">服务器时间；开始晚于结束表示跨夜，例如 23:00 至 06:00。</span>
           </div>
         </div>
         <div class="adm-frow">
@@ -207,10 +210,10 @@ function renderAdmLibraries(pane, data) {
           </div>
         </div>
         <div class="adm-frow">
-          <label for="libHeight">输出高度</label>
+          <label>清晰度</label>
           <div class="adm-fctl">
-            <input id="libHeight" class="field" type="number" min="144" max="2160" value="${escapeHtml(String(data.settings.transcode_height ?? 720))}" />
-            <span class="hint">像素；宽度按比例缩放，不会放大小于该高度的视频。</span>
+            ${segHtml("libHeight", [["1080", "1080p"], ["720", "720p"], ["480", "480p"], ["360", "360p"]], quality)}
+            <span class="hint">低于该清晰度的视频保持原样，不会被放大。</span>
           </div>
         </div>
         <div class="adm-frow">
@@ -229,7 +232,7 @@ function renderAdmLibraries(pane, data) {
       : `<div class="adm-actions adm-save"><button class="btn-wide btn-green" id="scanCfgSave">保存</button></div>`}`;
   $("scanBtn").addEventListener("click", () => startScan());
   $("probeBtn").addEventListener("click", () => startScan(false, true));
-  for (const pref of ["libTc", "libMode", "libTarget"]) {
+  for (const pref of ["libTc", "libMode", "libTarget", "libHeight"]) {
     pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((b) => b.addEventListener("click", () => {
       pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((x) => x.classList.toggle("on", x === b));
       if (pref === "libMode") {
@@ -251,8 +254,7 @@ function renderAdmLibraries(pane, data) {
   });
   const cfgSave = $("scanCfgSave");
   if (cfgSave) cfgSave.addEventListener("click", async () => {
-    const height = Number($("libHeight").value);
-    if (!Number.isInteger(height) || height < 144 || height > 2160) { toast("转码高度需在 144-2160 之间"); return; }
+    const height = Number(pane.querySelector('.seg button[data-pref="libHeight"].on')?.dataset.v || 720);
     const extensions = $("libExt").value.split(/[,，\s]+/).map((x) => x.trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
     if (!extensions.length) { toast("至少保留一个扩展名"); return; }
     const transcode = pane.querySelector('.seg button[data-pref="libTc"].on')?.dataset.v === "on";
@@ -566,10 +568,6 @@ function renderAdmServer(pane, data) {
           </div>
         </div>
       </div>
-      <div class="adm-actions">
-        <button class="btn-wide ghost" id="srvRestart">重启服务</button>
-        <button class="btn-wide danger" id="srvStop">关闭服务</button>
-      </div>
     </section>
     <section class="adm-sec">
       <h3>品牌</h3>
@@ -607,17 +605,16 @@ function renderAdmServer(pane, data) {
     <section class="adm-sec">
       <h3>启动画面</h3>
       <div class="adm-kv"><div class="row"><span class="k">进入时显示启动画面</span><span class="v">${switchHtml("splashToggle", state.splash)}</span></div></div>
-      <p class="hint">启动画面显示 logo 与品牌名称约 1 秒，颜色跟随用户界面主题。</p>
+      <p class="hint">启动画面显示 logo 与品牌名称，跟随用户界面主题。</p>
     </section>
     <section class="adm-sec">
       <h3>注册</h3>
       <div class="adm-kv"><div class="row"><span class="k">允许新成员注册</span><span class="v">${switchHtml("regToggle", state.registrationOpen)}</span></div></div>
-      <p class="hint">关闭后只有管理员可以创建成员。</p>
     </section>
     <section class="adm-sec">
       <h3>维护模式</h3>
       <div class="adm-kv"><div class="row"><span class="k">开启维护模式</span><span class="v">${switchHtml("maintToggle", on)}</span></div></div>
-      <p class="hint" id="maintState">${on ? "维护中：普通用户只能看到维护页。" : "正常服务中。"}</p>
+      <p class="hint" id="maintState">${on ? "维护中：普通用户只能看到维护页。" : ""}</p>
       <div class="adm-form">
         <div class="adm-frow">
           <label for="maintTextInput">维护文案</label>
@@ -628,6 +625,14 @@ function renderAdmServer(pane, data) {
         </div>
       </div>
       <p class="hint">开启后，普通用户只能看到维护页（logo + 品牌 + 维护中 + 文案），无法播放、搜索或登录。管理员不受影响。在维护页连击 logo 5 次可弹出管理员登录入口。</p>
+    </section>
+    <section class="adm-sec">
+      <h3>服务控制</h3>
+      <div class="adm-actions">
+        <button class="btn-wide ghost" id="srvRestart">重启服务</button>
+        <button class="btn-wide danger" id="srvStop">关闭服务</button>
+      </div>
+      <p class="hint">重启会短暂中断服务并自动恢复；关闭后服务停止，需要在服务器主机上重新启动。</p>
     </section>
     <div class="adm-actions adm-save"><button class="btn-wide btn-green" id="srvSave">保存</button></div>`;
 
@@ -707,7 +712,7 @@ function renderAdmServer(pane, data) {
       const text = $("maintTextInput").value.trim();
       await apply(!state.maintenance, text);
       const st = $("maintState");
-      if (st) st.textContent = state.maintenance ? "维护中：普通用户只能看到维护页。" : "正常服务中。";
+      if (st) st.textContent = state.maintenance ? "维护中：普通用户只能看到维护页。" : "";
       const btn = $("maintToggle");
       if (btn) {
         btn.classList.toggle("on", state.maintenance);

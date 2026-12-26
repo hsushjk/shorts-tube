@@ -215,7 +215,7 @@ function showSplash() {
         el.classList.remove("hide");
         resolve();
       }, reduceMotion ? 0 : 350);
-    }, 1000);
+    }, 1500);
   });
 }
 

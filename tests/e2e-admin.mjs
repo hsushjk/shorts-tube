@@ -79,7 +79,7 @@ ok(!(await ev(`!!document.querySelector('#scanForce')`)), "已移除强制扫描
 await ev(`document.querySelector('.adm-tab[data-tab="libraries"]').click()`);
 await wait(300);
 ok(await ev(`!!document.querySelector('#scanBtn') && document.querySelectorAll('.adm-lib-row').length >= 1`), "媒体库页有库列表和扫描按钮");
-ok(await ev(`!!document.querySelector('#libAdd') && !!document.querySelector('#probeBtn') && !!document.querySelector('#libExt') && !!document.querySelector('#libHeight') && !!document.querySelector('#libStart') && !!document.querySelector('#libEnd') && !!document.querySelector('#tcRetry') && document.querySelectorAll('.seg button[data-pref="libTc"]').length === 2 && document.querySelectorAll('.seg button[data-pref="libMode"]').length === 2 && document.querySelectorAll('.seg button[data-pref="libTarget"]').length === 2 && !!document.querySelector('#scanCfgSave')`), "媒体库页有新增入口、重新探测编码与转码队列设置");
+ok(await ev(`!!document.querySelector('#libAdd') && !!document.querySelector('#probeBtn') && !!document.querySelector('#libExt') && document.querySelectorAll('.seg button[data-pref="libHeight"]').length === 4 && !!document.querySelector('#libStart') && !!document.querySelector('#libEnd') && !!document.querySelector('#tcRetry') && document.querySelectorAll('.seg button[data-pref="libTc"]').length === 2 && document.querySelectorAll('.seg button[data-pref="libMode"]').length === 2 && document.querySelectorAll('.seg button[data-pref="libTarget"]').length === 2 && !!document.querySelector('#scanCfgSave')`), "媒体库页有新增入口、重新探测编码与转码队列设置");
 
 await ev(`document.querySelector('.adm-tab[data-tab="announcement"]').click()`);
 await wait(300);
