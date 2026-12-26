@@ -13,6 +13,7 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, Default, Clone, Serialize)]
@@ -24,6 +25,10 @@ pub struct ScanProgress {
     pub updated: u64,
     pub removed: u64,
     pub errors: u64,
+    /// Files whose container/codec probe finished in this run.
+    pub probed: u64,
+    /// Files that needed a probe when this run started.
+    pub probe_total: u64,
     pub phase: String,
     /// Libraries skipped by the empty-mount guard (the frontend prompts the administrator).
     pub protected: Vec<String>,
@@ -31,14 +36,18 @@ pub struct ScanProgress {
 
 #[derive(Default)]
 pub struct ScanState {
-    pub progress: Mutex<ScanProgress>,
+    pub progress: Arc<Mutex<ScanProgress>>,
     pub running: AtomicBool,
-    pub cancel: AtomicBool,
+    pub cancel: Arc<AtomicBool>,
     /// Force scan: mark entries missing even when no files were found (suspected unmounted disk).
     pub force: AtomicBool,
 }
 
 impl ScanState {
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
     pub fn snapshot(&self) -> ScanProgress {
         self.progress.lock().unwrap().clone()
     }
@@ -95,6 +104,10 @@ impl ScanState {
             acc.1 += stats.1;
             acc.2 += stats.2;
             acc.3 += stats.3;
+            if !self.cancel.load(Ordering::Relaxed) {
+                let probe_errors = self.probe_library(&db, lib);
+                acc.3 += probe_errors;
+            }
             let _ = db.finish_scan(
                 run_id,
                 stats.0 as i64,
@@ -341,6 +354,120 @@ impl ScanState {
         }
         (added, updated, removed, errors)
     }
+}
+
+impl ScanState {
+    /// Probes container and codecs for indexed files that are new or changed since the last run.
+    /// Returns the number of files that could not be probed.
+    fn probe_library(&self, db: &Db, lib: &Library) -> u64 {
+        let pending = match db.pending_probes(&lib.id) {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!("读取待探测列表失败 {}: {e}", lib.id);
+                return 1;
+            }
+        };
+        if pending.is_empty() {
+            return 0;
+        }
+        let total = pending.len() as u64;
+        {
+            let mut p = self.progress.lock().unwrap();
+            p.phase = "probing".into();
+            p.probe_total += total;
+        }
+        let root = PathBuf::from(&lib.path);
+        let queue = Arc::new(Mutex::new(VecDeque::from(pending)));
+        let failures = Arc::new(Mutex::new(0u64));
+        // Two workers keep the external ffprobe processes bounded on small hosts.
+        let workers = 2;
+        let mut handles = Vec::new();
+        for _ in 0..workers {
+            let queue = Arc::clone(&queue);
+            let failures = Arc::clone(&failures);
+            let cancel = Arc::clone(&self.cancel);
+            let progress = Arc::clone(&self.progress);
+            let db = db.clone();
+            let root = root.clone();
+            handles.push(std::thread::spawn(move || loop {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let next = queue.lock().unwrap().pop_front();
+                let Some((id, rel)) = next else { return };
+                let path = root.join(&rel);
+                let probed = probe_file(&path);
+                let ok = match &probed {
+                    Some((vcodec, acodec, width, height)) => {
+                        if let Err(e) = db.set_probe(id, vcodec, acodec, *width, *height) {
+                            tracing::error!("写入编码信息失败 {rel}: {e}");
+                            false
+                        } else {
+                            true
+                        }
+                    }
+                    None => false,
+                };
+                if !ok {
+                    // Mark as probed so a broken file does not block every future scan; forcing a
+                    // scan (probe=1) retries it.
+                    let _ = db.set_probe(id, "", "", 0, 0);
+                    *failures.lock().unwrap() += 1;
+                    tracing::warn!("无法探测编码: {}", path.display());
+                }
+                let mut p = progress.lock().unwrap();
+                p.probed += 1;
+            }));
+        }
+        for h in handles {
+            let _ = h.join();
+        }
+        let f = *failures.lock().unwrap();
+        let mut p = self.progress.lock().unwrap();
+        p.phase = "indexing".into();
+        f
+    }
+}
+
+/// Runs ffprobe and returns (video codec, audio codec, width, height).
+/// The first video and first audio stream are used; missing values are empty or zero.
+fn probe_file(path: &Path) -> Option<(String, String, i64, i64)> {
+    let out = std::process::Command::new("ffprobe")
+        .arg("-v")
+        .arg("error")
+        .arg("-print_format")
+        .arg("json")
+        .arg("-show_entries")
+        .arg("stream=codec_type,codec_name,width,height")
+        .arg(path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let streams = v.get("streams")?.as_array()?;
+    let mut vcodec = String::new();
+    let mut acodec = String::new();
+    let mut width = 0i64;
+    let mut height = 0i64;
+    for st in streams {
+        match st.get("codec_type").and_then(|x| x.as_str()) {
+            Some("video") if vcodec.is_empty() => {
+                vcodec = st.get("codec_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                width = st.get("width").and_then(|x| x.as_i64()).unwrap_or(0);
+                height = st.get("height").and_then(|x| x.as_i64()).unwrap_or(0);
+            }
+            Some("audio") if acodec.is_empty() => {
+                acodec = st.get("codec_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+            }
+            _ => {}
+        }
+    }
+    if vcodec.is_empty() {
+        return None;
+    }
+    Some((vcodec, acodec, width, height))
 }
 
 /// Removes derived caches under the data directory (cover, failure marker, transcode cache);

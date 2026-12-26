@@ -133,6 +133,7 @@ function renderAdmLibraries(pane, data) {
       <div class="adm-actions">
         <button class="btn-wide" id="libAdd">添加媒体库</button>
         <button class="btn-wide ghost" id="scanBtn">扫描媒体库</button>
+        <button class="btn-wide ghost" id="probeBtn">重新探测编码</button>
         <span class="admin-progress hint" id="scanInfo"></span>
       </div>
     </section>
@@ -165,6 +166,7 @@ function renderAdmLibraries(pane, data) {
     </section>` : ""}
     ${showForm ? `<div class="adm-actions adm-save"><button class="btn-wide btn-green" id="libSave">保存</button><button class="btn-wide ghost" id="libCancel">取消</button></div>` : ""}`;
   $("scanBtn").addEventListener("click", () => startScan());
+  $("probeBtn").addEventListener("click", () => startScan(false, true));
   $("libAdd").addEventListener("click", () => {
     state.adminEditingLib = null;
     state.adminLibForm = true;
@@ -689,9 +691,12 @@ function renderAdmServer(pane, data) {
 let scanTimer = null;
 let scanAwait = false; // Scan triggered this session has not finished yet (waiting for result / conflict prompt)
 
-async function startScan(force = false) {
+async function startScan(force = false, probe = false) {
   try {
-    const r = await api("/api/admin/scan" + (force ? "?force=1" : ""), { method: "POST" });
+    const qs = [];
+    if (force) qs.push("force=1");
+    if (probe) qs.push("probe=1");
+    const r = await api("/api/admin/scan" + (qs.length ? "?" + qs.join("&") : ""), { method: "POST" });
     if (r && r.started === false) toast("扫描已在进行中");
     scanAwait = true;
     pollScan();
@@ -735,12 +740,18 @@ function renderScanProgress(s) {
   if (!hint) return;
   const btn = $("scanBtn");
   if (s.running) {
-    hint.textContent = `扫描中 ${s.scanned} 条 · 新增 ${s.added} · 更新 ${s.updated} · 移除 ${s.removed}${s.errors ? ` · 错误 ${s.errors}` : ""}`;
+    const probeInfo = s.probe_total ? ` · 编码 ${s.probed}/${s.probe_total}` : "";
+    hint.textContent = `扫描中 ${s.scanned} 条 · 新增 ${s.added} · 更新 ${s.updated} · 移除 ${s.removed}${probeInfo}${s.errors ? ` · 错误 ${s.errors}` : ""}`;
     if (btn) btn.disabled = true;
+    const pb = $("probeBtn");
+    if (pb) pb.disabled = true;
   } else {
     if (btn) btn.disabled = false;
+    const pb2 = $("probeBtn");
+    if (pb2) pb2.disabled = false;
     if (s.phase === "done") {
-      hint.textContent = `完成：新增 ${s.added} · 更新 ${s.updated} · 移除 ${s.removed}`;
+      const probeInfo = s.probe_total ? ` · 编码 ${s.probed}/${s.probe_total}` : "";
+      hint.textContent = `完成：新增 ${s.added} · 更新 ${s.updated} · 移除 ${s.removed}${probeInfo}`;
     }
   }
 }

@@ -79,7 +79,7 @@ ok(!(await ev(`!!document.querySelector('#scanForce')`)), "已移除强制扫描
 await ev(`document.querySelector('.adm-tab[data-tab="libraries"]').click()`);
 await wait(300);
 ok(await ev(`!!document.querySelector('#scanBtn') && document.querySelectorAll('.adm-lib-row').length >= 1`), "媒体库页有库列表和扫描按钮");
-ok(await ev(`!!document.querySelector('#libAdd')`), "媒体库页有新增入口");
+ok(await ev(`!!document.querySelector('#libAdd') && !!document.querySelector('#probeBtn')`), "媒体库页有新增入口与重新探测编码按钮");
 
 await ev(`document.querySelector('.adm-tab[data-tab="announcement"]').click()`);
 await wait(300);

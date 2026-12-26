@@ -156,6 +156,9 @@
 
       /* Admin - libraries */
       "扫描媒体库": "Scan library",
+  "重新探测编码": "Rescan codecs",
+  "扫描中": "Scanning",
+  "编码": "codecs",
       "添加媒体库": "Add library",
       "还没有媒体库。": "No libraries yet.",
       "名称和路径不能为空": "Name and path are required",

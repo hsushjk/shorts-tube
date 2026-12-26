@@ -909,11 +909,17 @@ function updateDebug(card, vid, v) {
     if (pr.ch) chInfo = ` · ${pr.ch}ch/${pr.rate}Hz`;
     if (pr.dec) decInfo = pr.dec;
   }
+  // The scan probe stores authoritative container/codec data; prefer it over the browser probe.
+  if (v.vcodec) {
+    codecLine = `${v.vcodec} / ${v.acodec || "—"} (scan)`;
+    acName = v.acodec || acName;
+  }
   const dur = vid && isFinite(vid.duration) ? vid.duration : 0;
   const cur = vid ? (vid.currentTime || 0) : 0;
   const avgKbps = v.size && dur > 0 ? Math.round((v.size * 8) / dur / 1000) : null;
   const vol = vid ? Math.round((vid.muted ? 0 : vid.volume) * 100) : null;
-  const res = vid && vid.videoWidth ? `${vid.videoWidth}x${vid.videoHeight}` : "—";
+  const srcRes = v.width && v.height ? `${v.width}x${v.height}` : "—";
+  const res = vid && vid.videoWidth ? `${vid.videoWidth}x${vid.videoHeight}` : srcRes;
   const cb = state.brand && state.brand.app_version ? `${state.brand.name} v${state.brand.app_version}` : (state.brand ? state.brand.name : "Shorts Tube");
   const d = new Date();
   const clock = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())} ${tzOffset()}`;
@@ -923,7 +929,7 @@ function updateDebug(card, vid, v) {
     `file     ${v.title}`,
     `fps      ${fps != null ? fps.toFixed(1) : "—"}${q ? ` / dropped ${q.droppedVideoFrames} of ${q.totalVideoFrames}` : ""}`,
     `viewport ${window.innerWidth}x${window.innerHeight} * ${window.devicePixelRatio || 1}`,
-    `res      ${res} (source)`,
+    `res      ${res} · scanned ${srcRes}`,
     `codec    ${codecLine}`,
     `bitrate  ${avgKbps != null ? avgKbps + " kbps (avg)" : "—"}`,
     `color    ${colorLine}`,

@@ -295,6 +295,15 @@ struct VideoDto {
     size: i64,
     has_ass: bool,
     has_poster: bool,
+    /// Video codec from the scan probe (e.g. h264, hevc); omitted until probed.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    vcodec: String,
+    /// Audio codec from the scan probe; omitted when unknown or absent.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    acodec: String,
+    /// Coded width/height from the scan probe (0 until probed).
+    width: i64,
+    height: i64,
     /// Subtitle/danmaku tracks (ass, srt, vtt); omitted when none exist.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     subs: Vec<SubDto>,
@@ -337,6 +346,10 @@ fn to_dto(cfg: &Config, v: VideoRow) -> VideoDto {
         size: v.size,
         has_ass: v.has_ass,
         has_poster: v.thumb_ready,
+        vcodec: v.vcodec,
+        acodec: v.acodec,
+        width: v.width,
+        height: v.height,
         subs: tracks_json,
         needs_transcode,
         position: None,

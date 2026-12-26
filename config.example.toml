@@ -61,11 +61,12 @@ thumb_width = 480
 thumb_workers = 2
 # Probe same-name .ass danmaku sidecars (.srt and .vtt subtitles are always collected).
 ass_enabled = true
-# On-demand transcoding (disabled by default): containers browsers cannot play directly
-# are converted in the background with ffmpeg to H.264/AAC MP4 and cached under
-# data/transcode/. Subsequent requests read the cache. Requires ffmpeg with libx264 and
-# aac; ensure the containers above are listed in extensions.
-# Also editable in the admin page.
+# On-demand transcoding (disabled by default): files whose container or probed codec the
+# browser cannot play (mkv/avi/..., HEVC in mp4, AC-3 audio, ...) are converted in the
+# background with ffmpeg to H.264/AAC MP4 and cached under data/transcode/. Subsequent
+# requests read the cache. Requires ffmpeg with libx264 and aac; ensure the containers
+# above are listed in extensions. The scan records codecs with ffprobe; files not probed
+# yet are judged by container only. Also editable in the admin page.
 transcode = false
 # Maximum output height in pixels; aspect ratio is preserved. Also editable in the admin page.
 transcode_height = 720

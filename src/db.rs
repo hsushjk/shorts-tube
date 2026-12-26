@@ -37,6 +37,14 @@ pub struct VideoRow {
     pub thumb_ready: bool,
     /// Sidecar subtitle/danmaku tracks (JSON array, see subs.rs).
     pub subs: String,
+    /// Video codec reported by ffprobe during the scan (empty until probed).
+    pub vcodec: String,
+    /// Audio codec reported by ffprobe during the scan (empty when there is no audio track).
+    pub acodec: String,
+    /// Coded width reported by ffprobe (0 until probed).
+    pub width: i64,
+    /// Coded height reported by ffprobe (0 until probed).
+    pub height: i64,
 }
 
 impl Db {
@@ -98,6 +106,11 @@ impl Db {
                 has_ass     INTEGER NOT NULL DEFAULT 0,
                 thumb_ready INTEGER NOT NULL DEFAULT 0,
                 missing     INTEGER NOT NULL DEFAULT 0,
+                vcodec      TEXT NOT NULL DEFAULT '',
+                acodec      TEXT NOT NULL DEFAULT '',
+                width       INTEGER NOT NULL DEFAULT 0,
+                height      INTEGER NOT NULL DEFAULT 0,
+                probe_done  INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (library_id, rel_path)
             );
             CREATE INDEX IF NOT EXISTS idx_media_lib    ON media(library_id);
@@ -151,16 +164,23 @@ impl Db {
             );
             "#,
         )?;
-        // Migration for existing databases: add the subs column to media.
-        let has_subs = {
+        // Migrations for existing databases: add columns introduced after the first release.
+        let cols: Vec<String> = {
             let mut st = c.prepare("PRAGMA table_info(media)")?;
-            let cols = st
-                .query_map([], |r| r.get::<_, String>(1))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            cols.iter().any(|c| c == "subs")
+            let rows = st.query_map([], |r| r.get::<_, String>(1))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
-        if !has_subs {
-            c.execute("ALTER TABLE media ADD COLUMN subs TEXT NOT NULL DEFAULT ''", [])?;
+        for (name, decl) in [
+            ("subs", "TEXT NOT NULL DEFAULT ''"),
+            ("vcodec", "TEXT NOT NULL DEFAULT ''"),
+            ("acodec", "TEXT NOT NULL DEFAULT ''"),
+            ("width", "INTEGER NOT NULL DEFAULT 0"),
+            ("height", "INTEGER NOT NULL DEFAULT 0"),
+            ("probe_done", "INTEGER NOT NULL DEFAULT 0"),
+        ] {
+            if !cols.iter().any(|c| c == name) {
+                c.execute(&format!("ALTER TABLE media ADD COLUMN {name} {decl}"), [])?;
+            }
         }
         Ok(())
     }
@@ -352,7 +372,17 @@ impl Db {
                 mtime = excluded.mtime,
                 has_ass = excluded.has_ass,
                 subs = excluded.subs,
-                missing = 0",
+                missing = 0,
+                probe_done = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                                  THEN media.probe_done ELSE 0 END,
+                vcodec = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                              THEN media.vcodec ELSE '' END,
+                acodec = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                              THEN media.acodec ELSE '' END,
+                width  = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                              THEN media.width ELSE 0 END,
+                height = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                              THEN media.height ELSE 0 END",
             params![library_id, rel_path, folder, file_name, size, mtime, has_ass as i64, subs],
         )?;
         Ok(c.query_row(
@@ -391,6 +421,36 @@ impl Db {
         Ok(())
     }
 
+    /// Entries that still need a codec probe (new or changed files).
+    pub fn pending_probes(&self, library_id: &str) -> Result<Vec<(i64, String)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, rel_path FROM media
+             WHERE library_id = ?1 AND missing = 0 AND probe_done = 0
+             ORDER BY id",
+        )?;
+        let rows = st
+            .query_map(params![library_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Stores the probe result; empty codecs mean probing failed or the file has no such stream.
+    pub fn set_probe(&self, id: i64, vcodec: &str, acodec: &str, width: i64, height: i64) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE media SET vcodec = ?2, acodec = ?3, width = ?4, height = ?5, probe_done = 1 WHERE id = ?1",
+            params![id, vcodec, acodec, width, height],
+        )?;
+        Ok(())
+    }
+
+    /// Forces a re-probe of every indexed file (administrator action after changing transcode settings).
+    pub fn reset_probes(&self) -> Result<usize> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute("UPDATE media SET probe_done = 0 WHERE missing = 0", [])?)
+    }
+
     /// Entries whose thumbnails are still pending generation (background workers).
     pub fn pending_thumbs(&self, library_id: &str, limit: usize) -> Result<Vec<(i64, String)>> {
         let c = self.conn.lock().unwrap();
@@ -409,7 +469,7 @@ impl Db {
         let c = self.conn.lock().unwrap();
         let row = c
             .query_row(
-                "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs
+                "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height
                  FROM media WHERE id = ?1 AND missing = 0",
                 params![id],
                 map_video,
@@ -464,7 +524,7 @@ impl Db {
         }
         let lib_ph = placeholders(library_ids.len());
         let mut sql = format!(
-            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs
+            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height
              FROM media WHERE missing = 0 AND library_id IN ({lib_ph})"
         );
         let mut vals: Vec<Value> = library_ids.iter().cloned().map(Value::from).collect();
@@ -536,7 +596,7 @@ impl Db {
             |r| r.get(0),
         )?;
         let sql = format!(
-            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs
+            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height
              FROM media WHERE {cond} ORDER BY mtime DESC, id DESC LIMIT ? OFFSET ?"
         );
         let mut page_vals = vals;
@@ -675,7 +735,7 @@ impl Db {
         let c = self.conn.lock().unwrap();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
-            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs
+            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height
              FROM likes l JOIN media m ON m.id = l.media_id
              WHERE l.user_id = ?1 AND m.missing = 0 AND m.library_id IN ({placeholders})
              ORDER BY l.created_at DESC LIMIT ?{} OFFSET ?{}",
@@ -727,7 +787,7 @@ impl Db {
         let c = self.conn.lock().unwrap();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
-            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, v.last_seen
+            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height, v.last_seen
              FROM views v JOIN media m ON m.id = v.media_id
              WHERE v.user_id = ?1 AND m.missing = 0 AND m.library_id IN ({placeholders})
              ORDER BY v.last_seen DESC LIMIT ?{} OFFSET ?{}",
@@ -746,7 +806,7 @@ impl Db {
         let rows = st
             .query_map(args.as_slice(), |r| {
                 let v = map_video(r)?;
-                let ts: String = r.get(10)?;
+                let ts: String = r.get(14)?;
                 Ok((v, ts))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -879,6 +939,10 @@ fn map_video(r: &rusqlite::Row) -> rusqlite::Result<VideoRow> {
         has_ass: r.get::<_, i64>(7)? != 0,
         thumb_ready: r.get::<_, i64>(8)? != 0,
         subs: r.get(9)?,
+        vcodec: r.get(10)?,
+        acodec: r.get(11)?,
+        width: r.get(12)?,
+        height: r.get(13)?,
     })
 }
 

@@ -20,8 +20,35 @@ pub fn ext_of(rel_path: &str) -> String {
     rel_path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
 }
 
+/// Codecs that browsers can play directly inside a supported container.
+fn is_direct_vcodec(codec: &str) -> bool {
+    matches!(codec.to_ascii_lowercase().as_str(), "h264" | "vp8" | "vp9" | "av1" | "theora")
+}
+
+fn is_direct_acodec(codec: &str) -> bool {
+    matches!(
+        codec.to_ascii_lowercase().as_str(),
+        "aac" | "mp3" | "opus" | "vorbis" | "flac"
+    )
+}
+
+/// Decides whether the file must be transcoded: either the container is not browser-friendly,
+/// or the probed video/audio codec is outside the direct-play whitelist.
+/// Files that have not been probed yet fall back to the container check only.
 pub fn needs_transcode(cfg: &Config, v: &VideoRow) -> bool {
-    cfg.media.transcode && !is_direct_ext(&ext_of(&v.rel_path))
+    if !cfg.media.transcode {
+        return false;
+    }
+    if !is_direct_ext(&ext_of(&v.rel_path)) {
+        return true;
+    }
+    if !v.vcodec.is_empty() && !is_direct_vcodec(&v.vcodec) {
+        return true;
+    }
+    if !v.acodec.is_empty() && !is_direct_acodec(&v.acodec) {
+        return true;
+    }
+    false
 }
 
 pub fn cache_path_in(data_dir: &Path, id: i64) -> PathBuf {
@@ -135,4 +162,43 @@ fn run_ffmpeg(src: &Path, out: &Path, vf: &str) -> bool {
     ]);
     cmd.arg(out);
     cmd.status().map(|s| s.success() && out.exists()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn row(rel: &str, vcodec: &str, acodec: &str) -> VideoRow {
+        VideoRow {
+            id: 1,
+            library_id: "lib".into(),
+            rel_path: rel.into(),
+            folder: String::new(),
+            file_name: rel.rsplit('/').next().unwrap_or(rel).into(),
+            size: 1,
+            mtime: 1,
+            has_ass: false,
+            thumb_ready: false,
+            subs: "[]".into(),
+            vcodec: vcodec.into(),
+            acodec: acodec.into(),
+            width: 1280,
+            height: 720,
+        }
+    }
+
+    #[test]
+    fn transcode_decision_uses_container_and_codecs() {
+        let mut cfg = Config::default();
+        cfg.media.transcode = true;
+        assert!(!needs_transcode(&cfg, &row("a.mp4", "h264", "aac")));
+        assert!(needs_transcode(&cfg, &row("b.mkv", "h264", "aac")));
+        assert!(needs_transcode(&cfg, &row("c.mp4", "hevc", "aac")));
+        assert!(needs_transcode(&cfg, &row("d.mp4", "h264", "ac3")));
+        // Not probed yet: container check only.
+        assert!(!needs_transcode(&cfg, &row("e.mp4", "", "")));
+        cfg.media.transcode = false;
+        assert!(!needs_transcode(&cfg, &row("f.mkv", "hevc", "ac3")));
+    }
 }

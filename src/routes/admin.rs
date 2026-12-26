@@ -158,6 +158,8 @@ pub(super) struct ScanQuery {
     /// Force scan: mark entries missing and clean caches even when no files were found (suspected mount loss).
     /// Accepts `1/true/yes/on` (commonly `?force=1` in URLs).
     force: Option<String>,
+    /// Re-probe container and codec information for every indexed file (`?probe=1`).
+    probe: Option<String>,
 }
 
 pub(super) async fn api_scan(
@@ -173,6 +175,16 @@ pub(super) async fn api_scan(
         .as_deref()
         .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false);
+    let probe = q
+        .probe
+        .as_deref()
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+    if probe && !st.scan.is_running() {
+        if let Err(e) = st.db.reset_probes() {
+            tracing::error!("重置编码探测失败: {e}");
+        }
+    }
     let started = st
         .scan
         .spawn_scan(Arc::clone(&st.config()), st.db.clone(), st.data_dir.clone(), force);
