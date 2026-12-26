@@ -10,12 +10,20 @@ pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: Heade
     let maintenance_text = st.db.get_setting("maintenance_text").ok().flatten().unwrap_or_default();
     let registration_open = st.db.get_setting("registration_open").ok().flatten().as_deref() != Some("0");
     let splash = st.db.get_setting("splash").ok().flatten().as_deref() != Some("0");
+    let cfg = st.config();
     Json(json!({
         "announcement": announcement,
         "maintenance": maintenance,
         "maintenance_text": maintenance_text,
         "registration_open": registration_open,
         "splash": splash,
+        "host": cfg.server.host,
+        "port": cfg.server.port,
+        "trust_proxy": cfg.server.trust_proxy,
+        "extensions": cfg.media.extensions,
+        "transcode": cfg.media.transcode,
+        "transcode_height": cfg.media.transcode_height,
+        "tagline": cfg.branding.tagline,
         "custom_button": custom_button_json(&st),
         "scan": st.scan.snapshot(),
     }))
@@ -424,6 +432,14 @@ pub(super) async fn api_admin_user_password(
 pub(super) struct ServerReq {
     host: String,
     port: u16,
+    #[serde(default)]
+    trust_proxy: Option<bool>,
+    #[serde(default)]
+    extensions: Option<Vec<String>>,
+    #[serde(default)]
+    transcode: Option<bool>,
+    #[serde(default)]
+    transcode_height: Option<u32>,
 }
 
 pub(super) async fn api_admin_server_put(
@@ -441,13 +457,54 @@ pub(super) async fn api_admin_server_put(
     if req.port == 0 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "端口不合法" }))).into_response();
     }
+    let mut extensions = None;
+    if let Some(list) = req.extensions {
+        let mut out: Vec<String> = Vec::new();
+        for raw in list {
+            let ext = raw.trim().trim_start_matches('.').to_ascii_lowercase();
+            if ext.is_empty() {
+                continue;
+            }
+            if ext.len() > 10 || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": "扩展名不合法（最多 50 个，每个不超过 10 个字符）" }))).into_response();
+            }
+            if !out.contains(&ext) {
+                out.push(ext);
+            }
+            if out.len() > 50 {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": "扩展名不合法（最多 50 个，每个不超过 10 个字符）" }))).into_response();
+            }
+        }
+        if out.is_empty() {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "至少保留一个扩展名" }))).into_response();
+        }
+        extensions = Some(out);
+    }
+    if let Some(h) = req.transcode_height {
+        if !(144..=2160).contains(&h) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "转码高度需在 144-2160 之间" }))).into_response();
+        }
+    }
     let mut cfg = (*st.config()).clone();
+    let restart_required = cfg.server.host != host || cfg.server.port != req.port;
     cfg.server.host = host;
     cfg.server.port = req.port;
+    if let Some(v) = req.trust_proxy {
+        cfg.server.trust_proxy = v;
+    }
+    if let Some(v) = extensions {
+        cfg.media.extensions = v;
+    }
+    if let Some(v) = req.transcode {
+        cfg.media.transcode = v;
+    }
+    if let Some(v) = req.transcode_height {
+        cfg.media.transcode_height = v;
+    }
     if let Err(e) = persist_config(&st, &cfg) {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
     }
-    Json(json!({ "ok": true, "restart_required": true })).into_response()
+    Json(json!({ "ok": true, "restart_required": restart_required })).into_response()
 }
 
 pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {

@@ -125,6 +125,8 @@ pub(super) async fn api_admin_branding_get(State(st): State<Arc<AppState>>, h: H
 #[derive(Deserialize)]
 pub(super) struct BrandingReq {
     name: Option<String>,
+    #[serde(default)]
+    tagline: Option<String>,
     logo_data_url: Option<String>,
 }
 
@@ -166,6 +168,17 @@ pub(super) async fn api_admin_branding_put(
         }
         if let Err(e) = st.db.set_setting("brand_name", &name) {
             return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        }
+    }
+    if let Some(tagline) = req.tagline {
+        let tagline = tagline.trim().to_string();
+        if tagline.chars().count() > 120 {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "副标题过长（最多 120 字）" }))).into_response();
+        }
+        let mut cfg = (*st.config()).clone();
+        cfg.branding.tagline = tagline;
+        if let Err(e) = persist_config(&st, &cfg) {
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
         }
     }
     if let Some(data_url) = req.logo_data_url {

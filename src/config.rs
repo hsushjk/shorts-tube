@@ -153,6 +153,36 @@ impl Config {
             if t.contains_key("data_dir") || self.server.data_dir != default_data_dir() {
                 t["data_dir"] = toml_edit::value(self.server.data_dir.clone());
             }
+            t["trust_proxy"] = toml_edit::value(self.server.trust_proxy);
+        }
+        let media_present = doc.get("media").is_some();
+        if media_present
+            || self.media.extensions != default_exts()
+            || self.media.transcode
+            || self.media.transcode_height != default_transcode_height()
+        {
+            let media = doc
+                .entry("media")
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+            let m = media
+                .as_table_mut()
+                .ok_or_else(|| anyhow::anyhow!("media 配置不是表"))?;
+            let mut arr = toml_edit::Array::new();
+            for ext in &self.media.extensions {
+                arr.push(ext.clone());
+            }
+            m["extensions"] = toml_edit::value(arr);
+            m["transcode"] = toml_edit::value(self.media.transcode);
+            m["transcode_height"] = toml_edit::value(self.media.transcode_height as i64);
+        }
+        if doc.get("branding").is_some() || !self.branding.tagline.is_empty() {
+            let branding = doc
+                .entry("branding")
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+            let b = branding
+                .as_table_mut()
+                .ok_or_else(|| anyhow::anyhow!("branding 配置不是表"))?;
+            b["tagline"] = toml_edit::value(self.branding.tagline.clone());
         }
         {
             let mut old: Vec<toml_edit::Table> = doc

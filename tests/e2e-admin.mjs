@@ -26,8 +26,15 @@ const wait = (ms) => waitMs(ms);
 const errs = [];
 const collect = () => {
   for (const m of cdp.events) {
-    if (m.method === "Runtime.exceptionThrown") errs.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
-    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") errs.push("console.error: " + m.params.args.map((a) => a.value || a.description).join(" "));
+    const fromExtension = (m2) => {
+      const urls = [];
+      const st = m2.params.exceptionDetails?.stackTrace || m2.params.stackTrace;
+      if (st && st.callFrames && st.callFrames[0] && st.callFrames[0].url) urls.push(st.callFrames[0].url);
+      if (m2.params.exceptionDetails?.url) urls.push(m2.params.exceptionDetails.url);
+      return urls.some((u) => u.startsWith("chrome-extension://"));
+    };
+    if (m.method === "Runtime.exceptionThrown" && !fromExtension(m)) errs.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error" && !fromExtension(m)) errs.push("console.error: " + m.params.args.map((a) => a.value || a.description).join(" "));
   }
   cdp.events.length = 0;
 };
@@ -84,7 +91,7 @@ ok(await ev(`!!document.querySelector('#cbLabel') && !!document.querySelector('#
 
 await ev(`document.querySelector('.adm-tab[data-tab="server"]').click()`);
 await wait(300);
-ok(await ev(`!!document.querySelector('#srvHost') && !!document.querySelector('#srvSave') && !!document.querySelector('#brandReset') && !!document.querySelector('#maintToggle')`), "服务器页合并三段（服务器/品牌/维护）");
+ok(await ev(`!!document.querySelector('#srvHost') && !!document.querySelector('#srvExt') && !!document.querySelector('#srvHeight') && !!document.querySelector('#srvSave') && !!document.querySelector('#brandTagline') && !!document.querySelector('#brandReset') && !!document.querySelector('#maintToggle') && document.querySelectorAll('.seg button[data-pref="srvTrust"]').length === 2 && document.querySelectorAll('.seg button[data-pref="srvTc"]').length === 2`), "服务器页含监听/信任代理/扩展名/按需转码/副标题控件");
 
 const saveBtns = await ev(`Array.from(document.querySelectorAll('.adm-pane .adm-save .btn-wide')).map(b => ({ w: b.getBoundingClientRect().width, green: getComputedStyle(b).backgroundColor }))`);
 ok(saveBtns.length === 1 && saveBtns[0].green === "rgb(31, 136, 61)", "服务器页底部唯一绿色保存按钮", saveBtns);
