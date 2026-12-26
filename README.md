@@ -58,31 +58,33 @@ tests/transcode.sh
 
 ## 部署
 
+只需要二进制、`web/` 目录和 ffmpeg；配置文件会在首次启动时自动生成，其余设置都可以在网页端完成。以 `/opt/shorts-tube` 为例：
+
 ```
-mkdir -p /opt/shorts-tube/data
+mkdir -p /opt/shorts-tube
 cp target/release/shortstube /opt/shorts-tube/
 cp -r web /opt/shorts-tube/
-cp config.example.toml /opt/shorts-tube/config.toml
-chmod 644 /opt/shorts-tube/config.toml
-```
-
-编辑 `config.toml`，把 `[[libraries]]` 指向媒体目录，然后启动：
-
-```
 cd /opt/shorts-tube && ./shortstube
 ```
 
-也可以把配置文件路径作为第一个参数传入（不支持 `--config` 写法）：
+也可以用 GitHub Actions 构建的产物 `shorts-tube-linux-x86_64.zip`（解压即含二进制与 `web/`）。
+
+默认监听 `0.0.0.0:7879`。浏览器打开 `http://<主机>:7879`，注册第一个账号（自动成为管理员），然后在「管理服务器」里完成日常配置：
+
+- **媒体库**：添加/编辑/删除媒体目录并扫描（新增或修改路径后会自动扫描；扫描冲突会弹窗确认）
+- **成员**：新建成员、切换角色、重置密码、删除
+- **公告 / 维护模式与文案 / 品牌名称与 logo / 启动画面 / 自定义按钮 / 开放注册**
+- **服务器**：监听地址与端口（保存后需重启生效）、重启服务、关闭服务
+
+需要改端口、数据目录或媒体选项（如开启按需转码、调整视频扩展名）时才需要手工编辑 `config.toml`；管理页保存时会保留文件中的注释与排版。配置文件路径也可以作为第一个参数传入（不支持 `--config` 写法）：
 
 ```
 /opt/shorts-tube/shortstube /opt/shorts-tube/config.toml
 ```
 
-默认监听 `0.0.0.0:7879`。打开页面后先注册第一个账号（自动成为管理员），再在管理页执行一次扫描。
-
 路径解析规则：
 
-- 配置文件：第一个参数 → `./config.toml` → 二进制所在目录的 `config.toml`。
+- 配置文件：第一个参数 → `./config.toml` → 二进制所在目录的 `config.toml`；都不存在时会在该位置自动创建。
 - `data_dir`：`server.data_dir`（默认 `data`），相对进程工作目录解析；请从部署目录启动或直接使用绝对路径。
 - `web/`：相对二进制所在目录解析。
 
@@ -110,13 +112,11 @@ stopasgroup=true
 
 ## 配置
 
-完整说明见 `config.example.toml`。
+完整说明见 `config.example.toml`。大部分设置直接在管理页修改，无需触碰配置文件：
 
-- `[[libraries]]` 的 `id` 决定索引、收藏与观看历史的归属，创建后不要修改。
+- 在管理页修改的内容：媒体库、成员、公告、维护模式与文案、开放注册、启动画面、自定义按钮、品牌名称与 logo（保存在数据库与 `data/brand/`）。
+- 在 `config.toml` 中修改的内容：监听地址/端口、`data_dir`、媒体扫描选项（扩展名、`ass_enabled`、`transcode` 等）以及 `trust_proxy`。媒体库通过管理页添加时也会写入 `[[libraries]]`；`id` 决定索引、收藏与观看历史的归属，创建后不要修改。
 - `allowed_users = []` 表示匿名访客与所有登录用户可见；非空列表仅列表中用户及管理员可见。
-- `ass_enabled = true` 会在视频同目录探测同名 `.ass` 弹幕文件。
-- 品牌名称与 logo 通常在管理页修改（保存在数据库与 `data/brand/`），`[branding]` 中的值是默认值与回退。
-- 开放注册、公告、维护模式、启动画面、自定义按钮与品牌覆盖项保存在 `settings` 表，不写入 `config.toml`。
 
 ## 管理页
 

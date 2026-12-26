@@ -28,19 +28,20 @@ icon = ""
 # open-registration settings live in the database and are edited in the admin page.
 
 # ---- Media libraries ----
-# Each [[libraries]] entry is an independent library, shown to users as a section.
-# Once created, do not change id: the index, likes, and watch history are keyed by it.
-# allowed_users = [] makes the library visible to all signed-in users and to anonymous
+# Libraries are normally added from the admin page (管理服务器 -> 媒体库) and are written to
+# this file automatically. Each [[libraries]] entry is an independent library, shown to users
+# as a section. Once created, do not change id: the index, likes, and watch history are keyed
+# by it. allowed_users = [] makes the library visible to all signed-in users and to anonymous
 # visitors; otherwise only listed users and administrators can access it. Administrators
 # always have access to every library.
-
-[[libraries]]
-id = "shorts"
-name = "Shorts"
-path = "/srv/videos/shorts"
-allowed_users = []
-
-# Example of a restricted library:
+#
+# [[libraries]]
+# id = "shorts"
+# name = "Shorts"
+# path = "/srv/videos/shorts"
+# allowed_users = []
+#
+# Restricted library example:
 # [[libraries]]
 # id = "guest"
 # name = "Guest"

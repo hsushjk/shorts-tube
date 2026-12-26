@@ -49,6 +49,13 @@ async fn main() -> Result<()> {
             }
         });
 
+    if !cfg_path.exists() {
+        if let Some(parent) = cfg_path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&cfg_path, "# shorts-tube configuration. See config.example.toml.\n# Changes made from the admin page are merged into this file.\n")?;
+        tracing::info!("已生成默认配置: {}", cfg_path.display());
+    }
     let cfg = config::Config::load(&cfg_path)?;
     let data_dir = cfg.data_dir();
     std::fs::create_dir_all(data_dir.join("thumbs"))?;
