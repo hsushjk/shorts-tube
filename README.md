@@ -4,7 +4,7 @@
 
 # shorts-tube
 
-**自托管的竖屏短视频服务。** 面向局域网与受限环境：本地目录即媒体库，浏览器直接播放，弹幕、字幕、断点续播与 PWA 开箱可用。
+**自托管的短视频服务。** 面向局域网与不便上网的受限环境
 
 <p>
   <a href="https://github.com/hsushjk/shorts-tube/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.0-2ea44f" alt="release"></a>
@@ -24,6 +24,8 @@
 </p>
 
 </div>
+
+<img width="1902" height="1119" alt="image" src="https://github.com/user-attachments/assets/2df76cfb-2781-474b-80bf-a1381234ebe7" />
 
 ![推荐流](docs/screenshots/feed-desktop.png)
 
