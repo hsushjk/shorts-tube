@@ -8,8 +8,6 @@
 模仿`Emby`和`Tiktok`，面向局域网与不便上网的受限环境
 
 <p>
-  <a href="https://github.com/hsushjk/shorts-tube/releases/latest"><img src="https://img.shields.io/badge/release-v1.0.0-2ea44f" alt="release"></a>
-  <a href="https://github.com/hsushjk/shorts-tube/actions/workflows/build.yml"><img src="https://github.com/hsushjk/shorts-tube/actions/workflows/build.yml/badge.svg" alt="build"></a>
   <img src="https://img.shields.io/badge/license-GPL--2.0-blue" alt="license">
   <img src="https://img.shields.io/badge/rust-1.75%2B-orange" alt="rust">
   <img src="https://img.shields.io/badge/platform-linux%20x86__64-lightgrey" alt="platform">
