@@ -140,6 +140,8 @@
       "按需转码": "On-demand transcoding",
       "浏览器无法直接播放的容器会转成 H.264 MP4 后再播放，首次播放需要等待。": "Containers the browser cannot play directly are converted to H.264 MP4 first; the initial playback has to wait.",
       "转码高度": "Transcode height",
+      "扫描与转码": "Scanning and transcoding",
+      "浏览器无法直接播放的容器或编码会转成 H.264/AAC MP4 后再播放，首次播放需要等待。": "Containers or codecs the browser cannot play directly are converted to H.264/AAC MP4 before playback; the initial playback has to wait.",
       "输出高度（像素），宽度按比例缩放；仅在开启按需转码时生效。": "Output height in pixels with width scaled proportionally; only applies when on-demand transcoding is enabled.",
       "副标题": "Tagline",
       "显示在侧栏品牌名称下方，可留空。": "Shown below the brand name in the sidebar; may be left empty.",

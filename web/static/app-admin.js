@@ -164,9 +164,60 @@ function renderAdmLibraries(pane, data) {
         </div>
       </div>
     </section>` : ""}
-    ${showForm ? `<div class="adm-actions adm-save"><button class="btn-wide btn-green" id="libSave">保存</button><button class="btn-wide ghost" id="libCancel">取消</button></div>` : ""}`;
+    <section class="adm-sec">
+      <h3>扫描与转码</h3>
+      <div class="adm-form">
+        <div class="adm-frow">
+          <label for="libExt">视频扩展名</label>
+          <div class="adm-fctl">
+            <input id="libExt" class="field" value="${escapeHtml((data.settings.extensions || []).join(", "))}" />
+            <span class="hint">扫描时识别的扩展名，逗号分隔。开启按需转码后可加入 mkv、avi、flv、ts 等容器。</span>
+          </div>
+        </div>
+        <div class="adm-frow">
+          <label>按需转码</label>
+          <div class="adm-fctl">
+            ${segHtml("libTc", [["off", "关闭"], ["on", "开启"]], data.settings.transcode ? "on" : "off")}
+            <span class="hint">浏览器无法直接播放的容器或编码会转成 H.264/AAC MP4 后再播放，首次播放需要等待。</span>
+          </div>
+        </div>
+        <div class="adm-frow">
+          <label for="libHeight">转码高度</label>
+          <div class="adm-fctl">
+            <input id="libHeight" class="field" type="number" min="144" max="2160" value="${escapeHtml(String(data.settings.transcode_height ?? 720))}" />
+            <span class="hint">输出高度（像素），宽度按比例缩放；仅在开启按需转码时生效。</span>
+          </div>
+        </div>
+      </div>
+    </section>
+    ${showForm
+      ? `<div class="adm-actions adm-save"><button class="btn-wide btn-green" id="libSave">保存</button><button class="btn-wide ghost" id="libCancel">取消</button></div>`
+      : `<div class="adm-actions adm-save"><button class="btn-wide btn-green" id="scanCfgSave">保存</button></div>`}`;
   $("scanBtn").addEventListener("click", () => startScan());
   $("probeBtn").addEventListener("click", () => startScan(false, true));
+  for (const pref of ["libTc"]) {
+    pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((b) => b.addEventListener("click", () => {
+      pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((x) => x.classList.toggle("on", x === b));
+    }));
+  }
+  const cfgSave = $("scanCfgSave");
+  if (cfgSave) cfgSave.addEventListener("click", async () => {
+    const height = Number($("libHeight").value);
+    if (!Number.isInteger(height) || height < 144 || height > 2160) { toast("转码高度需在 144-2160 之间"); return; }
+    const extensions = $("libExt").value.split(/[,，\s]+/).map((x) => x.trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
+    if (!extensions.length) { toast("至少保留一个扩展名"); return; }
+    const transcode = pane.querySelector('.seg button[data-pref="libTc"].on')?.dataset.v === "on";
+    const st = data.settings || {};
+    try {
+      await api("/api/admin/server", { method: "PUT", body: JSON.stringify({
+        host: st.host, port: st.port, trust_proxy: !!st.trust_proxy, extensions, transcode, transcode_height: height,
+      }) });
+      st.extensions = extensions;
+      st.transcode = transcode;
+      st.transcode_height = height;
+      toast("已保存");
+    } catch (e) { toast(e.message || "保存失败"); }
+  });
   $("libAdd").addEventListener("click", () => {
     state.adminEditingLib = null;
     state.adminLibForm = true;
@@ -455,27 +506,6 @@ function renderAdmServer(pane, data) {
             <span class="hint">放在 Nginx、Caddy 等反向代理之后时开启，用于从 X-Forwarded-For 取真实客户端 IP。</span>
           </div>
         </div>
-        <div class="adm-frow">
-          <label for="srvExt">视频扩展名</label>
-          <div class="adm-fctl">
-            <input id="srvExt" class="field" value="${escapeHtml((data.settings.extensions || []).join(", "))}" />
-            <span class="hint">扫描时识别的扩展名，逗号分隔。开启按需转码后可加入 mkv、avi、flv、ts 等容器。</span>
-          </div>
-        </div>
-        <div class="adm-frow">
-          <label>按需转码</label>
-          <div class="adm-fctl">
-            ${segHtml("srvTc", [["off", "关闭"], ["on", "开启"]], data.settings.transcode ? "on" : "off")}
-            <span class="hint">浏览器无法直接播放的容器会转成 H.264 MP4 后再播放，首次播放需要等待。</span>
-          </div>
-        </div>
-        <div class="adm-frow">
-          <label for="srvHeight">转码高度</label>
-          <div class="adm-fctl">
-            <input id="srvHeight" class="field" type="number" min="144" max="2160" value="${escapeHtml(String(data.settings.transcode_height ?? 720))}" />
-            <span class="hint">输出高度（像素），宽度按比例缩放；仅在开启按需转码时生效。</span>
-          </div>
-        </div>
       </div>
       <div class="adm-actions">
         <button class="btn-wide ghost" id="srvRestart">重启服务</button>
@@ -550,7 +580,7 @@ function renderAdmServer(pane, data) {
     <div class="adm-actions adm-save"><button class="btn-wide btn-green" id="srvSave">保存</button></div>`;
 
   let pendingLogo = null;
-  for (const pref of ["srvTrust", "srvTc"]) {
+  for (const pref of ["srvTrust"]) {
     pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((b) => b.addEventListener("click", () => {
       pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((x) => x.classList.toggle("on", x === b));
     }));
@@ -660,17 +690,12 @@ function renderAdmServer(pane, data) {
   $("srvSave").addEventListener("click", async () => {
     const host = $("srvHost").value.trim();
     const port = Number($("srvPort").value);
-    const height = Number($("srvHeight").value);
     if (!host || !Number.isInteger(port) || port < 1 || port > 65535) { toast("请填写有效的主机和端口"); return; }
-    if (!Number.isInteger(height) || height < 144 || height > 2160) { toast("转码高度需在 144-2160 之间"); return; }
-    const extensions = $("srvExt").value.split(/[,，\s]+/).map((x) => x.trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
-    if (!extensions.length) { toast("至少保留一个扩展名"); return; }
     const trustProxy = pane.querySelector('.seg button[data-pref="srvTrust"].on')?.dataset.v === "on";
-    const transcode = pane.querySelector('.seg button[data-pref="srvTc"].on')?.dataset.v === "on";
     const tagline = $("brandTagline").value.trim();
     try {
       const r = await api("/api/admin/server", { method: "PUT", body: JSON.stringify({
-        host, port, trust_proxy: trustProxy, extensions, transcode, transcode_height: height,
+        host, port, trust_proxy: trustProxy,
       }) });
       data.stats.host = host;
       data.stats.port = port;
