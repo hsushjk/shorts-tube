@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Browser e2e (admin page, read-only assertions): requires a running server and Chromium
 // with --remote-debugging-port=9222.
-// Usage: BASE=http://127.0.0.1:7879 ADMIN_USER=fuqing ADMIN_PASS=<password> node tests/e2e-admin.mjs
+// Usage: BASE=http://127.0.0.1:7879 ADMIN_USER=<admin> ADMIN_PASS=<password> node tests/e2e-admin.mjs
 // Signs in and out as administrator and checks page structure only; no settings are modified.
 import { newTab, connect, evalJs, waitMs } from "./cdp.mjs";
 

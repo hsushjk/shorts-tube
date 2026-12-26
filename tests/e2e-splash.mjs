@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Browser e2e for the entry splash screen: requires a running server and Chromium
 // with --remote-debugging-port=9222.
-// Usage: BASE=http://127.0.0.1:7879 ADMIN_USER=fuqing ADMIN_PASS=<password> node tests/e2e-splash.mjs
+// Usage: BASE=http://127.0.0.1:7879 ADMIN_USER=<admin> ADMIN_PASS=<password> node tests/e2e-splash.mjs
 // The splash setting is toggled off and back on; it is restored even if a check fails.
 import { newTab, connect, evalJs, waitMs } from "./cdp.mjs";
 
