@@ -23,6 +23,11 @@ pub struct User {
     pub created_at: String,
 }
 
+/// Index states: playable, waiting for transcoding, or a retained original replaced by a copy.
+pub const STATUS_READY: i64 = 0;
+pub const STATUS_PENDING: i64 = 1;
+pub const STATUS_RETIRED: i64 = 2;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct VideoRow {
     pub id: i64,
@@ -45,6 +50,8 @@ pub struct VideoRow {
     pub width: i64,
     /// Coded height reported by ffprobe (0 until probed).
     pub height: i64,
+    /// See STATUS_*; only STATUS_READY entries are listed or played.
+    pub status: i64,
 }
 
 impl Db {
@@ -111,6 +118,8 @@ impl Db {
                 width       INTEGER NOT NULL DEFAULT 0,
                 height      INTEGER NOT NULL DEFAULT 0,
                 probe_done  INTEGER NOT NULL DEFAULT 0,
+                status      INTEGER NOT NULL DEFAULT 0,
+                transcode_failed INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (library_id, rel_path)
             );
             CREATE INDEX IF NOT EXISTS idx_media_lib    ON media(library_id);
@@ -177,11 +186,18 @@ impl Db {
             ("width", "INTEGER NOT NULL DEFAULT 0"),
             ("height", "INTEGER NOT NULL DEFAULT 0"),
             ("probe_done", "INTEGER NOT NULL DEFAULT 0"),
+            ("status", "INTEGER NOT NULL DEFAULT 0"),
+            ("transcode_failed", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.iter().any(|c| c == name) {
                 c.execute(&format!("ALTER TABLE media ADD COLUMN {name} {decl}"), [])?;
             }
         }
+        // Created after the migration above so it also works on databases from earlier versions.
+        c.execute(
+            "CREATE INDEX IF NOT EXISTS idx_media_status ON media(status, missing)",
+            [],
+        )?;
         Ok(())
     }
 
@@ -330,7 +346,7 @@ impl Db {
     pub fn media_count(&self, library_id: &str) -> Result<i64> {
         let c = self.conn.lock().unwrap();
         Ok(c.query_row(
-            "SELECT COUNT(*) FROM media WHERE library_id = ?1 AND missing = 0",
+            "SELECT COUNT(*) FROM media WHERE library_id = ?1 AND missing = 0 AND status = 0",
             params![library_id],
             |r| r.get(0),
         )?)
@@ -341,11 +357,11 @@ impl Db {
     pub fn media_index(&self, library_id: &str) -> Result<Vec<MediaIndexRow>> {
         let c = self.conn.lock().unwrap();
         let mut st = c.prepare(
-            "SELECT id, rel_path, size, mtime, missing, has_ass, subs FROM media WHERE library_id = ?1",
+            "SELECT id, rel_path, size, mtime, missing, has_ass, subs, status FROM media WHERE library_id = ?1",
         )?;
         let rows = st
             .query_map(params![library_id], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
@@ -382,7 +398,11 @@ impl Db {
                 width  = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                               THEN media.width ELSE 0 END,
                 height = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
-                              THEN media.height ELSE 0 END",
+                              THEN media.height ELSE 0 END,
+                status = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                              THEN media.status ELSE 0 END,
+                transcode_failed = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                                        THEN media.transcode_failed ELSE 0 END",
             params![library_id, rel_path, folder, file_name, size, mtime, has_ass as i64, subs],
         )?;
         Ok(c.query_row(
@@ -451,6 +471,104 @@ impl Db {
         Ok(c.execute("UPDATE media SET probe_done = 0 WHERE missing = 0", [])?)
     }
 
+    /// Sets the index state (see STATUS_*).
+    pub fn set_status(&self, id: i64, status: i64) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute("UPDATE media SET status = ?2 WHERE id = ?1", params![id, status])?;
+        Ok(())
+    }
+
+    /// Rows that need a working copy: pending and not yet marked as failed.
+    pub fn pending_transcode(&self, limit: usize) -> Result<Vec<VideoRow>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready,
+                    subs, vcodec, acodec, width, height, status
+             FROM media
+             WHERE status = ?1 AND missing = 0 AND transcode_failed = 0
+             ORDER BY mtime ASC, id ASC LIMIT ?2",
+        )?;
+        let rows = st
+            .query_map(params![STATUS_PENDING, limit as i64], map_video)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// (pending, failed) counts for the administration page.
+    pub fn transcode_counts(&self) -> Result<(i64, i64)> {
+        let c = self.conn.lock().unwrap();
+        let pending: i64 = c.query_row(
+            "SELECT COUNT(*) FROM media WHERE status = ?1 AND missing = 0 AND transcode_failed = 0",
+            params![STATUS_PENDING],
+            |r| r.get(0),
+        )?;
+        let failed: i64 = c.query_row(
+            "SELECT COUNT(*) FROM media WHERE status = ?1 AND missing = 0 AND transcode_failed = 1",
+            params![STATUS_PENDING],
+            |r| r.get(0),
+        )?;
+        Ok((pending, failed))
+    }
+
+    pub fn set_transcode_failed(&self, id: i64, failed: bool) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE media SET transcode_failed = ?2 WHERE id = ?1",
+            params![id, failed as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Clears failure marks so the worker retries them.
+    pub fn reset_transcode_failures(&self) -> Result<usize> {
+        let c = self.conn.lock().unwrap();
+        Ok(c.execute(
+            "UPDATE media SET transcode_failed = 0 WHERE status = ?1 AND transcode_failed = 1",
+            params![STATUS_PENDING],
+        )?)
+    }
+
+    /// Rewrites a row after a successful transcode (the file is now a playable H.264/AAC MP4).
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_transcode(
+        &self,
+        id: i64,
+        rel_path: &str,
+        folder: &str,
+        file_name: &str,
+        size: i64,
+        mtime: i64,
+        width: i64,
+        height: i64,
+    ) -> Result<()> {
+        let c = self.conn.lock().unwrap();
+        c.execute(
+            "UPDATE media SET rel_path = ?2, folder = ?3, file_name = ?4, size = ?5, mtime = ?6,
+                    width = ?7, height = ?8, vcodec = 'h264', acodec = 'aac', probe_done = 1,
+                    status = ?9, transcode_failed = 0, thumb_ready = 0, has_ass = 0, subs = '[]',
+                    missing = 0
+             WHERE id = ?1",
+            params![id, rel_path, folder, file_name, size, mtime, width, height, STATUS_READY],
+        )?;
+        Ok(())
+    }
+
+    /// Codec/state view used by the scanner to route files into the ready or pending index.
+    #[allow(clippy::type_complexity)]
+    pub fn media_for_routing(&self, library_id: &str) -> Result<Vec<(i64, String, String, String, i64)>> {
+        let c = self.conn.lock().unwrap();
+        let mut st = c.prepare(
+            "SELECT id, rel_path, vcodec, acodec, status FROM media
+             WHERE library_id = ?1 AND missing = 0 AND probe_done = 1",
+        )?;
+        let rows = st
+            .query_map(params![library_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// Entries whose thumbnails are still pending generation (background workers).
     pub fn pending_thumbs(&self, library_id: &str, limit: usize) -> Result<Vec<(i64, String)>> {
         let c = self.conn.lock().unwrap();
@@ -469,7 +587,7 @@ impl Db {
         let c = self.conn.lock().unwrap();
         let row = c
             .query_row(
-                "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height
+                "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height, status
                  FROM media WHERE id = ?1 AND missing = 0",
                 params![id],
                 map_video,
@@ -524,8 +642,8 @@ impl Db {
         }
         let lib_ph = placeholders(library_ids.len());
         let mut sql = format!(
-            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height
-             FROM media WHERE missing = 0 AND library_id IN ({lib_ph})"
+            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height, status
+             FROM media WHERE missing = 0 AND status = 0 AND library_id IN ({lib_ph})"
         );
         let mut vals: Vec<Value> = library_ids.iter().cloned().map(Value::from).collect();
         if let Some(folder) = folder {
@@ -574,7 +692,7 @@ impl Db {
         }
         let lib_ph = placeholders(library_ids.len());
         let mut cond = format!(
-            "missing = 0 AND library_id IN ({lib_ph})
+            "missing = 0 AND status = 0 AND library_id IN ({lib_ph})
              AND (file_name LIKE ? ESCAPE '\\' OR folder LIKE ? ESCAPE '\\'"
         );
         let mut vals: Vec<Value> = library_ids.iter().cloned().map(Value::from).collect();
@@ -596,7 +714,7 @@ impl Db {
             |r| r.get(0),
         )?;
         let sql = format!(
-            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height
+            "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height, status
              FROM media WHERE {cond} ORDER BY mtime DESC, id DESC LIMIT ? OFFSET ?"
         );
         let mut page_vals = vals;
@@ -617,7 +735,7 @@ impl Db {
         let lib_ph = placeholders(library_ids.len());
         let sql = format!(
             "SELECT library_id, folder, COUNT(*) FROM media
-             WHERE missing = 0 AND library_id IN ({lib_ph})
+             WHERE missing = 0 AND status = 0 AND library_id IN ({lib_ph})
              GROUP BY library_id, folder"
         );
         let c = self.conn.lock().unwrap();
@@ -638,7 +756,7 @@ impl Db {
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
             "SELECT COUNT(*) FROM views v JOIN media m ON m.id = v.media_id
-             WHERE v.user_id = ?1 AND m.missing = 0 AND m.library_id IN ({placeholders})"
+             WHERE v.user_id = ?1 AND m.missing = 0 AND m.status = 0 AND m.library_id IN ({placeholders})"
         );
         let mut st = c.prepare(&sql)?;
         let mut args: Vec<&dyn rusqlite::ToSql> = vec![&user_id];
@@ -735,9 +853,9 @@ impl Db {
         let c = self.conn.lock().unwrap();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
-            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height
+            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height, m.status
              FROM likes l JOIN media m ON m.id = l.media_id
-             WHERE l.user_id = ?1 AND m.missing = 0 AND m.library_id IN ({placeholders})
+             WHERE l.user_id = ?1 AND m.missing = 0 AND m.status = 0 AND m.library_id IN ({placeholders})
              ORDER BY l.created_at DESC LIMIT ?{} OFFSET ?{}",
             library_ids.len() + 2,
             library_ids.len() + 3
@@ -763,7 +881,7 @@ impl Db {
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
             "SELECT COUNT(*) FROM likes l JOIN media m ON m.id = l.media_id
-             WHERE l.user_id = ?1 AND m.missing = 0 AND m.library_id IN ({placeholders})"
+             WHERE l.user_id = ?1 AND m.missing = 0 AND m.status = 0 AND m.library_id IN ({placeholders})"
         );
         let mut st = c.prepare(&sql)?;
         let mut args: Vec<&dyn rusqlite::ToSql> = vec![&user_id];
@@ -787,9 +905,9 @@ impl Db {
         let c = self.conn.lock().unwrap();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
-            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height, v.last_seen
+            "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height, m.status, v.last_seen
              FROM views v JOIN media m ON m.id = v.media_id
-             WHERE v.user_id = ?1 AND m.missing = 0 AND m.library_id IN ({placeholders})
+             WHERE v.user_id = ?1 AND m.missing = 0 AND m.status = 0 AND m.library_id IN ({placeholders})
              ORDER BY v.last_seen DESC LIMIT ?{} OFFSET ?{}",
             library_ids.len() + 2,
             library_ids.len() + 3
@@ -806,7 +924,7 @@ impl Db {
         let rows = st
             .query_map(args.as_slice(), |r| {
                 let v = map_video(r)?;
-                let ts: String = r.get(14)?;
+                let ts: String = r.get(15)?;
                 Ok((v, ts))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -910,7 +1028,7 @@ impl Db {
     }
 }
 
-type MediaIndexRow = (i64, String, i64, i64, i64, bool, String);
+type MediaIndexRow = (i64, String, i64, i64, i64, bool, String, i64);
 type LastScan = (Option<String>, i64, i64, i64);
 
 /// splitmix64 shared by the `st_rank(seed, id)` SQL function and the Rust `next_cursor` calculation.
@@ -943,6 +1061,7 @@ fn map_video(r: &rusqlite::Row) -> rusqlite::Result<VideoRow> {
         acodec: r.get(11)?,
         width: r.get(12)?,
         height: r.get(13)?,
+        status: r.get(14)?,
     })
 }
 

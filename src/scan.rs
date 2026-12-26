@@ -7,7 +7,7 @@
 //! - Scanning runs on a background thread; the frontend polls progress.
 
 use crate::config::{Config, Library};
-use crate::db::Db;
+use crate::db::{Db, STATUS_PENDING, STATUS_READY, STATUS_RETIRED};
 use crate::subs;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -107,6 +107,8 @@ impl ScanState {
             if !self.cancel.load(Ordering::Relaxed) {
                 let probe_errors = self.probe_library(&db, lib);
                 acc.3 += probe_errors;
+                // Route probed files into the playable index or the waiting queue.
+                self.route_library(&cfg, &db, lib);
             }
             let _ = db.finish_scan(
                 run_id,
@@ -157,13 +159,13 @@ impl ScanState {
             return (0, 0, 0, 0);
         }
 
-        // (id, size, mtime, missing, has_ass, subs)
-        type Known = (i64, i64, i64, i64, bool, String);
+        // (id, size, mtime, missing, has_ass, subs, status)
+        type Known = (i64, i64, i64, i64, bool, String, i64);
         let known: HashMap<String, Known> = match db.media_index(&lib.id) {
             Ok(rows) => rows
                 .into_iter()
-                .map(|(id, rel, size, mtime, missing, has_ass, subs)| {
-                    (rel, (id, size, mtime, missing, has_ass, subs))
+                .map(|(id, rel, size, mtime, missing, has_ass, subs, status)| {
+                    (rel, (id, size, mtime, missing, has_ass, subs, status))
                 })
                 .collect(),
             Err(e) => {
@@ -251,7 +253,7 @@ impl ScanState {
                 let subs_json = serde_json::to_string(&tracks).unwrap_or_else(|_| "[]".into());
 
                 match known.get(&rel_s) {
-                    Some((id, old_size, old_mtime, missing, old_has_ass, old_subs)) => {
+                    Some((id, old_size, old_mtime, missing, old_has_ass, old_subs, _status)) => {
                         let same_meta = *old_size == size && *old_mtime == mtime;
                         let subs_changed = *old_has_ass != has_ass || *old_subs != subs_json;
                         if same_meta && !subs_changed {
@@ -333,7 +335,7 @@ impl ScanState {
                 let gone: Vec<i64> = known
                     .iter()
                     .filter(|(rel, _)| !seen.contains(*rel))
-                    .map(|(_, (id, _, _, _, _, _))| *id)
+                    .map(|(_, (id, _, _, _, _, _, _))| *id)
                     .collect();
                 if !gone.is_empty() {
                     removed = db.mark_missing(&gone).unwrap_or(0) as u64;
@@ -357,6 +359,42 @@ impl ScanState {
 }
 
 impl ScanState {
+    /// Marks every probed entry as playable, waiting for conversion, or a retained original whose
+    /// converted copy already exists. Runs after each probe pass, so newly added or changed files
+    /// reach the right part of the index without any manual step.
+    fn route_library(&self, cfg: &Config, db: &Db, lib: &Library) -> u64 {
+        let rows = match db.media_for_routing(&lib.id) {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::error!("读取编码索引失败 {}: {e}", lib.id);
+                return 0;
+            }
+        };
+        let root = PathBuf::from(&lib.path);
+        let mut changed = 0u64;
+        for (id, rel, vcodec, acodec, status) in rows {
+            let needs = crate::transcode::needs_transcode(cfg, &rel, &vcodec, &acodec);
+            let want = if !needs {
+                STATUS_READY
+            } else if !cfg.media.transcode_overwrite
+                && crate::transcode::transcoded_sibling(&root.join(&rel)).exists()
+            {
+                // The original is kept on disk but replaced by a converted copy in the catalogue.
+                STATUS_RETIRED
+            } else {
+                STATUS_PENDING
+            };
+            if want != status {
+                if let Err(e) = db.set_status(id, want) {
+                    tracing::error!("更新索引状态失败 {rel}: {e}");
+                } else {
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    }
+
     /// Probes container and codecs for indexed files that are new or changed since the last run.
     /// Returns the number of files that could not be probed.
     fn probe_library(&self, db: &Db, lib: &Library) -> u64 {

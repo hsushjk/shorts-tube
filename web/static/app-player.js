@@ -229,7 +229,7 @@ function wireCard(card, vid, v) {
   // Long press for 2x speed / tap to pause
   let pressTimer = null;
   let longPressed = false;
-  const isControl = (t) => t && t.closest && t.closest("button,a,.capsule,.fab,.prog,.card-status[data-retry=\"1\"]");
+  const isControl = (t) => t && t.closest && t.closest("button,a,.capsule,.fab,.prog");
   const startFast = () => {
     card.classList.add("fast");
     prog.classList.add("fast");
@@ -338,14 +338,7 @@ function wireCard(card, vid, v) {
   vid.addEventListener("loadedmetadata", onMeta);
   if (vid.readyState >= 1) onMeta();
   vid.addEventListener("playing", () => { card.querySelector(".card-status").hidden = true; });
-  vid.addEventListener("waiting", () => { if (card.dataset.tc === "1") return; setStatus(card, "加载中…"); });
-  const statusEl = card.querySelector(".card-status");
-  if (statusEl) statusEl.addEventListener("click", (e) => {
-    if (statusEl.dataset.retry !== "1") return;
-    e.stopPropagation();
-    statusEl.dataset.retry = "";
-    startTranscodeFlow(card, vid, v, true);
-  });
+  vid.addEventListener("waiting", () => { setStatus(card, "加载中…"); });
 }
 
 function setStatus(card, text) {
@@ -407,8 +400,7 @@ function attachSource(card) {
   if (!v) return;
   if (!vid.dataset.loaded) {
     vid.dataset.loaded = "1";
-    if (v.needs_transcode) startTranscodeFlow(card, vid, v);
-    else vid.src = `/api/video/${v.id}`;
+    vid.src = `/api/video/${v.id}`;
   }
   applyTracks(card, vid, v);
   updateDebug(card, vid, v);
@@ -459,39 +451,6 @@ function refreshTracksAll() {
     const vid = card.querySelector("video");
     if (v && vid && card.dataset.loaded) applyTracks(card, vid, v);
   });
-}
-
-/* ---------------- On-demand transcoding (containers browsers cannot play) ---------------- */
-function startTranscodeFlow(card, vid, v, retry = false) {
-  if (card.dataset.tc === "1") return;
-  card.dataset.tc = "1";
-  setStatus(card, "转码中…");
-  const poll = async () => {
-    let s = null;
-    try { s = await api(`/api/transcode/status/${v.id}`); } catch { /* keep polling */ }
-    if (s && s.ready) {
-      setStatus(card, "");
-      vid.src = `/api/video/${v.id}`;
-      vid.load();
-      if (Number(card.dataset.index) === state.activeIndex) playWithFallback(vid);
-      return;
-    }
-    if (s && s.failed) {
-      card.dataset.tc = "0";
-      setStatus(card, "转码失败，点击重试");
-      const el = card.querySelector(".card-status");
-      if (el) el.dataset.retry = "1";
-      return;
-    }
-    setTimeout(poll, 1500);
-  };
-  if (retry) {
-    api(`/api/transcode/retry/${v.id}`, { method: "POST" })
-      .then(() => poll())
-      .catch(() => { card.dataset.tc = "0"; setStatus(card, "重试失败，请稍后再试"); });
-  } else {
-    poll();
-  }
 }
 
 /* ---------------- Resume playback ---------------- */
@@ -644,7 +603,7 @@ function currentCardIndex() {
 function isSoundOn() { return !!STPrefs.get().sound && !state.autoMuted; }
 
 function playWithFallback(vid) {
-  if (!vid.currentSrc && !vid.src) return; // Source not attached yet (waiting for transcode / lazy loading)
+  if (!vid.currentSrc && !vid.src) return; // Source not attached yet (lazy loading)
   const want = !!STPrefs.get().sound;
   vid.muted = !want;
   const p = vid.play();

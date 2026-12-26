@@ -63,14 +63,27 @@ pub struct Media {
     pub thumb_workers: usize,
     #[serde(default = "default_ass")]
     pub ass_enabled: bool,
-    /// Optional on-demand transcoding: containers browsers cannot play directly (mkv, avi, flv, ts, ...)
-    /// are converted to H.264/AAC MP4 on first playback and cached under data/transcode/.
-    /// When enabled, include those container extensions in `extensions`.
+    /// Pre-transcoding: files the browser cannot play are converted in the background instead of
+    /// being served on demand. Include the extra container extensions in `extensions` when enabled.
     #[serde(default)]
     pub transcode: bool,
-    /// Maximum output height in pixels for transcoded video (default: 720).
+    /// Maximum output height in pixels for converted video (default: 720).
     #[serde(default = "default_transcode_height")]
     pub transcode_height: u32,
+    /// Conversion schedule: "immediate" converts as soon as a file is scanned, "idle" only inside
+    /// the window below. Default: idle.
+    #[serde(default = "default_transcode_mode")]
+    pub transcode_mode: String,
+    /// Start of the idle window, local time as HH:MM (default: 02:00).
+    #[serde(default = "default_transcode_start")]
+    pub transcode_start: String,
+    /// End of the idle window, local time as HH:MM (default: 06:00). A window whose start is later
+    /// than its end wraps over midnight.
+    #[serde(default = "default_transcode_end")]
+    pub transcode_end: String,
+    /// Replace the source file after conversion instead of writing a `.transcoded.mp4` copy next to it.
+    #[serde(default)]
+    pub transcode_overwrite: bool,
 }
 
 fn default_host() -> String { "0.0.0.0".into() }
@@ -81,6 +94,9 @@ fn default_thumb_width() -> u32 { 480 }
 fn default_thumb_workers() -> usize { 2 }
 fn default_ass() -> bool { true }
 fn default_transcode_height() -> u32 { 720 }
+fn default_transcode_mode() -> String { "idle".into() }
+fn default_transcode_start() -> String { "02:00".into() }
+fn default_transcode_end() -> String { "06:00".into() }
 fn default_exts() -> Vec<String> {
     // Browser-playable containers plus common containers available with on-demand transcoding.
     [
@@ -120,6 +136,10 @@ impl Default for Media {
             ass_enabled: default_ass(),
             transcode: false,
             transcode_height: default_transcode_height(),
+            transcode_mode: default_transcode_mode(),
+            transcode_start: default_transcode_start(),
+            transcode_end: default_transcode_end(),
+            transcode_overwrite: false,
         }
     }
 }
@@ -160,6 +180,10 @@ impl Config {
             || self.media.extensions != default_exts()
             || self.media.transcode
             || self.media.transcode_height != default_transcode_height()
+            || self.media.transcode_mode != default_transcode_mode()
+            || self.media.transcode_start != default_transcode_start()
+            || self.media.transcode_end != default_transcode_end()
+            || self.media.transcode_overwrite
         {
             let media = doc
                 .entry("media")
@@ -174,6 +198,10 @@ impl Config {
             m["extensions"] = toml_edit::value(arr);
             m["transcode"] = toml_edit::value(self.media.transcode);
             m["transcode_height"] = toml_edit::value(self.media.transcode_height as i64);
+            m["transcode_mode"] = toml_edit::value(self.media.transcode_mode.clone());
+            m["transcode_start"] = toml_edit::value(self.media.transcode_start.clone());
+            m["transcode_end"] = toml_edit::value(self.media.transcode_end.clone());
+            m["transcode_overwrite"] = toml_edit::value(self.media.transcode_overwrite);
         }
         if doc.get("branding").is_some() || !self.branding.tagline.is_empty() {
             let branding = doc

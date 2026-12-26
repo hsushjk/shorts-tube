@@ -87,12 +87,16 @@ async fn main() -> Result<()> {
         web_dir,
         presence: std::sync::Mutex::new(std::collections::HashMap::new()),
         rate: std::sync::Mutex::new(std::collections::HashMap::new()),
-        transcode: std::sync::Mutex::new(std::collections::HashMap::new()),
+        transcode_child: std::sync::Mutex::new(None),
+        transcode_paused: std::sync::atomic::AtomicBool::new(false),
         thumb_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),
     });
 
     // Background thumbnail generation (does not block startup).
     thumbs::spawn_thumb_workers(Arc::clone(&state));
+
+    // Background pre-transcoding of files the browser cannot play.
+    transcode::spawn_worker(Arc::clone(&state));
 
     // Remove expired sessions hourly.
     {

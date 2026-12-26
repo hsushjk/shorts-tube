@@ -11,6 +11,7 @@ pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: Heade
     let registration_open = st.db.get_setting("registration_open").ok().flatten().as_deref() != Some("0");
     let splash = st.db.get_setting("splash").ok().flatten().as_deref() != Some("0");
     let cfg = st.config();
+    let (pending, failed) = st.db.transcode_counts().unwrap_or((0, 0));
     Json(json!({
         "announcement": announcement,
         "maintenance": maintenance,
@@ -23,6 +24,12 @@ pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: Heade
         "extensions": cfg.media.extensions,
         "transcode": cfg.media.transcode,
         "transcode_height": cfg.media.transcode_height,
+        "transcode_mode": cfg.media.transcode_mode,
+        "transcode_start": cfg.media.transcode_start,
+        "transcode_end": cfg.media.transcode_end,
+        "transcode_overwrite": cfg.media.transcode_overwrite,
+        "transcode_pending": pending,
+        "transcode_failed": failed,
         "tagline": cfg.branding.tagline,
         "custom_button": custom_button_json(&st),
         "scan": st.scan.snapshot(),
@@ -185,9 +192,24 @@ pub(super) async fn api_scan(
             tracing::error!("重置编码探测失败: {e}");
         }
     }
+    transcode::pause(&st);
     let started = st
         .scan
         .spawn_scan(Arc::clone(&st.config()), st.db.clone(), st.data_dir.clone(), force);
+    if started {
+        let st2 = Arc::clone(&st);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if !st2.scan.is_running() {
+                    transcode::resume(&st2);
+                    break;
+                }
+            }
+        });
+    } else {
+        transcode::resume(&st);
+    }
     Json(json!({ "started": started })).into_response()
 }
 
@@ -279,8 +301,7 @@ pub(super) async fn api_admin_library_add(
     if let Err(e) = persist_config(&st, &cfg) {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
     }
-    st.scan
-        .spawn_scan(Arc::clone(&st.config()), st.db.clone(), st.data_dir.clone(), false);
+    rescan_after_change(&st).await;
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 
@@ -302,7 +323,7 @@ pub(super) async fn api_admin_library_update(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "路径不存在或不是目录" }))).into_response();
     }
     let allowed: Vec<String> = req.allowed_users.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-    // Stop any running scan first so the scan thread does not write the index with the old configuration.
+    // Library changes suspend conversion and scanning, then re-index from scratch.
     stop_scan(&st.scan).await;
     let mut cfg = (*st.config()).clone();
     if !cfg.libraries.iter().any(|l| l.id == id) {
@@ -319,10 +340,8 @@ pub(super) async fn api_admin_library_update(
     if let Err(e) = persist_config(&st, &cfg) {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
     }
-    if path_changed {
-        st.scan
-            .spawn_scan(Arc::clone(&st.config()), st.db.clone(), st.data_dir.clone(), false);
-    }
+    let _ = path_changed;
+    rescan_after_change(&st).await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -334,6 +353,7 @@ pub(super) async fn api_admin_library_delete(
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
+    transcode::pause(&st);
     stop_scan(&st.scan).await;
     let mut cfg = (*st.config()).clone();
     let before = cfg.libraries.len();
@@ -362,6 +382,7 @@ pub(super) async fn api_admin_library_delete(
     })
     .await
     .ok();
+    transcode::resume(&st);
     Json(json!({ "ok": true, "removed": removed })).into_response()
 }
 
@@ -452,6 +473,14 @@ pub(super) struct ServerReq {
     transcode: Option<bool>,
     #[serde(default)]
     transcode_height: Option<u32>,
+    #[serde(default)]
+    transcode_mode: Option<String>,
+    #[serde(default)]
+    transcode_start: Option<String>,
+    #[serde(default)]
+    transcode_end: Option<String>,
+    #[serde(default)]
+    transcode_overwrite: Option<bool>,
 }
 
 pub(super) async fn api_admin_server_put(
@@ -497,24 +526,55 @@ pub(super) async fn api_admin_server_put(
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "转码高度需在 144-2160 之间" }))).into_response();
         }
     }
+    if let Some(mode) = &req.transcode_mode {
+        if mode != "immediate" && mode != "idle" {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "转码模式不合法" }))).into_response();
+        }
+    }
+    for t in [&req.transcode_start, &req.transcode_end].into_iter().flatten() {
+        if !crate::transcode::valid_hhmm(t) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "时间需为 HH:MM 格式" }))).into_response();
+        }
+    }
     let mut cfg = (*st.config()).clone();
     let restart_required = cfg.server.host != host || cfg.server.port != req.port;
+    let mut reindex = false;
     cfg.server.host = host;
     cfg.server.port = req.port;
     if let Some(v) = req.trust_proxy {
         cfg.server.trust_proxy = v;
     }
     if let Some(v) = extensions {
+        reindex = true;
         cfg.media.extensions = v;
     }
     if let Some(v) = req.transcode {
+        reindex = true;
         cfg.media.transcode = v;
     }
     if let Some(v) = req.transcode_height {
         cfg.media.transcode_height = v;
     }
+    if let Some(v) = req.transcode_mode {
+        reindex = true;
+        cfg.media.transcode_mode = v;
+    }
+    if let Some(v) = req.transcode_start {
+        cfg.media.transcode_start = v;
+    }
+    if let Some(v) = req.transcode_end {
+        cfg.media.transcode_end = v;
+    }
+    if let Some(v) = req.transcode_overwrite {
+        reindex = true;
+        cfg.media.transcode_overwrite = v;
+    }
     if let Err(e) = persist_config(&st, &cfg) {
         return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
+    }
+    if reindex {
+        // Extension, transcode, or target changes move files between the ready and pending indexes.
+        rescan_after_change(&st).await;
     }
     Json(json!({ "ok": true, "restart_required": restart_required })).into_response()
 }
@@ -663,6 +723,7 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
         .collect();
     let video_total: i64 = cfg.libraries.iter().map(|l| st.db.media_count(&l.id).unwrap_or(0)).sum();
     let user_total = st.db.user_count().unwrap_or(0);
+    let (transcode_pending, transcode_failed) = st.db.transcode_counts().unwrap_or((0, 0));
     Json(json!({
         "libraries": libs,
         "scan": st.scan.snapshot(),
@@ -673,7 +734,23 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
         "config_path": st.cfg_path.to_string_lossy(),
         "video_total": video_total,
         "user_total": user_total,
+        "transcode_pending": transcode_pending,
+        "transcode_failed": transcode_failed,
         "online": online_count(&st),
     }))
         .into_response()
+}
+
+/// Clears failure marks on queued conversions so the worker picks them up again on its next pass.
+pub(super) async fn api_admin_transcode_retry(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
+    }
+    match st.db.reset_transcode_failures() {
+        Ok(n) => {
+            let (pending, failed) = st.db.transcode_counts().unwrap_or((0, 0));
+            Json(json!({ "ok": true, "retried": n, "pending": pending, "failed": failed })).into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    }
 }

@@ -171,21 +171,55 @@ function renderAdmLibraries(pane, data) {
           <label for="libExt">视频扩展名</label>
           <div class="adm-fctl">
             <input id="libExt" class="field" value="${escapeHtml((data.settings.extensions || []).join(", "))}" />
-            <span class="hint">扫描时识别的扩展名，逗号分隔。开启按需转码后可加入 mkv、avi、flv、ts 等容器。</span>
+            <span class="hint">扫描时识别的扩展名，逗号分隔。开启转码后可加入 mkv、avi、flv、ts 等容器。</span>
           </div>
         </div>
         <div class="adm-frow">
-          <label>按需转码</label>
+          <label>预转码</label>
           <div class="adm-fctl">
             ${segHtml("libTc", [["off", "关闭"], ["on", "开启"]], data.settings.transcode ? "on" : "off")}
-            <span class="hint">浏览器无法直接播放的容器或编码会转成 H.264/AAC MP4 后再播放，首次播放需要等待。</span>
+            <span class="hint">开启后，扫描把浏览器不能直接播放的文件放进预转码队列，转换完成前不出现在用户端。</span>
           </div>
         </div>
         <div class="adm-frow">
-          <label for="libHeight">转码高度</label>
+          <label>转码时机</label>
+          <div class="adm-fctl">
+            ${segHtml("libMode", [["idle", "空闲时段"], ["immediate", "导入后立即"]], data.settings.transcode_mode || "idle")}
+            <span class="hint">空闲时段只在下面的时间窗内转换；导入后立即则每次扫描后马上开始。</span>
+          </div>
+        </div>
+        <div class="adm-frow">
+          <label>空闲时段</label>
+          <div class="adm-fctl">
+            <div class="time-row">
+              <input id="libStart" class="field" type="time" value="${escapeHtml(data.settings.transcode_start || "02:00")}" />
+              <span class="time-sep">至</span>
+              <input id="libEnd" class="field" type="time" value="${escapeHtml(data.settings.transcode_end || "06:00")}" />
+            </div>
+            <span class="hint">本地时间；开始晚于结束表示跨夜，例如 23:00 至 06:00。</span>
+          </div>
+        </div>
+        <div class="adm-frow">
+          <label>转码后</label>
+          <div class="adm-fctl">
+            ${segHtml("libTarget", [["copy", "另存副本"], ["overwrite", "覆盖原文件"]], data.settings.transcode_overwrite ? "overwrite" : "copy")}
+            <span class="hint">另存副本写入同目录的 .transcoded.mp4 并保留原文件；覆盖会删除或替换原文件。</span>
+          </div>
+        </div>
+        <div class="adm-frow">
+          <label for="libHeight">输出高度</label>
           <div class="adm-fctl">
             <input id="libHeight" class="field" type="number" min="144" max="2160" value="${escapeHtml(String(data.settings.transcode_height ?? 720))}" />
-            <span class="hint">输出高度（像素），宽度按比例缩放；仅在开启按需转码时生效。</span>
+            <span class="hint">像素；宽度按比例缩放，不会放大小于该高度的视频。</span>
+          </div>
+        </div>
+        <div class="adm-frow">
+          <label>队列</label>
+          <div class="adm-fctl">
+            <div class="tc-row">
+              <span class="hint" id="tcInfo">待转码 ${data.settings.transcode_pending ?? 0} · 失败 ${data.settings.transcode_failed ?? 0}</span>
+              <button class="adm-mini" id="tcRetry">重试失败</button>
+            </div>
           </div>
         </div>
       </div>
@@ -195,11 +229,26 @@ function renderAdmLibraries(pane, data) {
       : `<div class="adm-actions adm-save"><button class="btn-wide btn-green" id="scanCfgSave">保存</button></div>`}`;
   $("scanBtn").addEventListener("click", () => startScan());
   $("probeBtn").addEventListener("click", () => startScan(false, true));
-  for (const pref of ["libTc"]) {
+  for (const pref of ["libTc", "libMode", "libTarget"]) {
     pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((b) => b.addEventListener("click", () => {
       pane.querySelectorAll(`.seg button[data-pref="${pref}"]`).forEach((x) => x.classList.toggle("on", x === b));
+      if (pref === "libMode") {
+        const idle = pane.querySelector('.seg button[data-pref="libMode"].on')?.dataset.v === "idle";
+        const st = $("libStart");
+        const en = $("libEnd");
+        if (st) st.disabled = !idle;
+        if (en) en.disabled = !idle;
+      }
     }));
   }
+  const tcRetry = $("tcRetry");
+  if (tcRetry) tcRetry.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/admin/transcode/retry", { method: "POST" });
+      toast(`已重新排队 ${r.retried ?? 0} 个`);
+      await renderAdmin();
+    } catch (e) { toast(e.message || "操作失败"); }
+  });
   const cfgSave = $("scanCfgSave");
   if (cfgSave) cfgSave.addEventListener("click", async () => {
     const height = Number($("libHeight").value);
@@ -207,14 +256,20 @@ function renderAdmLibraries(pane, data) {
     const extensions = $("libExt").value.split(/[,，\s]+/).map((x) => x.trim().replace(/^\./, "").toLowerCase()).filter(Boolean);
     if (!extensions.length) { toast("至少保留一个扩展名"); return; }
     const transcode = pane.querySelector('.seg button[data-pref="libTc"].on')?.dataset.v === "on";
+    const mode = pane.querySelector('.seg button[data-pref="libMode"].on')?.dataset.v || "idle";
+    const target = pane.querySelector('.seg button[data-pref="libTarget"].on')?.dataset.v || "copy";
+    const start = $("libStart").value || "02:00";
+    const end = $("libEnd").value || "06:00";
     const st = data.settings || {};
     try {
       await api("/api/admin/server", { method: "PUT", body: JSON.stringify({
         host: st.host, port: st.port, trust_proxy: !!st.trust_proxy, extensions, transcode, transcode_height: height,
+        transcode_mode: mode, transcode_start: start, transcode_end: end, transcode_overwrite: target === "overwrite",
       }) });
-      st.extensions = extensions;
-      st.transcode = transcode;
-      st.transcode_height = height;
+      Object.assign(st, {
+        extensions, transcode, transcode_height: height,
+        transcode_mode: mode, transcode_start: start, transcode_end: end, transcode_overwrite: target === "overwrite",
+      });
       toast("已保存");
     } catch (e) { toast(e.message || "保存失败"); }
   });
@@ -482,6 +537,10 @@ function renderAdmCustom(pane, data) {
   });
 }
 
+function switchHtml(id, on) {
+  return `<button class="switch${on ? " on" : ""}" id="${id}" role="switch" aria-checked="${on}"><span class="switch-knob"></span></button>`;
+}
+
 function renderAdmServer(pane, data) {
   const s = data.stats || {};
   const branding = data.branding || {};
@@ -547,25 +606,18 @@ function renderAdmServer(pane, data) {
     </section>
     <section class="adm-sec">
       <h3>启动画面</h3>
-      <div class="adm-kv"><div class="row"><span class="k">当前状态</span><span class="v" id="splashState">${state.splash ? "已开启（进入时显示约 1 秒）" : "已关闭"}</span></div></div>
-      <div class="adm-actions">
-        <button class="btn-wide ${state.splash ? "" : "ghost"}" id="splashToggle">${state.splash ? "关闭启动画面" : "开启启动画面"}</button>
-      </div>
+      <div class="adm-kv"><div class="row"><span class="k">进入时显示启动画面</span><span class="v">${switchHtml("splashToggle", state.splash)}</span></div></div>
       <p class="hint">启动画面显示 logo 与品牌名称约 1 秒，颜色跟随用户界面主题。</p>
     </section>
     <section class="adm-sec">
       <h3>注册</h3>
-      <div class="adm-kv"><div class="row"><span class="k">当前状态</span><span class="v" id="regState">${state.registrationOpen ? "已开放注册" : "已关闭注册（仅管理员可创建成员）"}</span></div></div>
-      <div class="adm-actions">
-        <button class="btn-wide ${state.registrationOpen ? "" : "ghost"}" id="regToggle">${state.registrationOpen ? "关闭注册" : "开放注册"}</button>
-      </div>
+      <div class="adm-kv"><div class="row"><span class="k">允许新成员注册</span><span class="v">${switchHtml("regToggle", state.registrationOpen)}</span></div></div>
+      <p class="hint">关闭后只有管理员可以创建成员。</p>
     </section>
     <section class="adm-sec">
       <h3>维护模式</h3>
-      <div class="adm-kv"><div class="row"><span class="k">当前状态</span><span class="v" id="maintState">${on ? "维护中（仅管理员可访问）" : "正常服务中"}</span></div></div>
-      <div class="adm-actions">
-        <button class="btn-wide ${on ? "" : "ghost"}" id="maintToggle">${on ? "关闭维护" : "开启维护"}</button>
-      </div>
+      <div class="adm-kv"><div class="row"><span class="k">开启维护模式</span><span class="v">${switchHtml("maintToggle", on)}</span></div></div>
+      <p class="hint" id="maintState">${on ? "维护中：普通用户只能看到维护页。" : "正常服务中。"}</p>
       <div class="adm-form">
         <div class="adm-frow">
           <label for="maintTextInput">维护文案</label>
@@ -627,12 +679,10 @@ function renderAdmServer(pane, data) {
       const r = await api("/api/admin/splash", { method: "PUT", body: JSON.stringify({ on: next }) });
       state.splash = r.splash !== false;
       data.settings.splash = state.splash;
-      const st = $("splashState");
-      if (st) st.textContent = state.splash ? "已开启（进入时显示约 1 秒）" : "已关闭";
       const btn = $("splashToggle");
       if (btn) {
-        btn.textContent = state.splash ? "关闭启动画面" : "开启启动画面";
-        btn.classList.toggle("ghost", !state.splash);
+        btn.classList.toggle("on", state.splash);
+        btn.setAttribute("aria-checked", String(state.splash));
       }
       toast(state.splash ? "已开启启动画面" : "已关闭启动画面");
     } catch (e) { toast(e.message || "操作失败"); }
@@ -643,12 +693,10 @@ function renderAdmServer(pane, data) {
       const r = await api("/api/admin/registration", { method: "PUT", body: JSON.stringify({ open: next }) });
       state.registrationOpen = r.registration_open !== false;
       data.settings.registration_open = state.registrationOpen;
-      const st = $("regState");
-      if (st) st.textContent = state.registrationOpen ? "已开放注册" : "已关闭注册（仅管理员可创建成员）";
       const btn = $("regToggle");
       if (btn) {
-        btn.textContent = state.registrationOpen ? "关闭注册" : "开放注册";
-        btn.classList.toggle("ghost", !state.registrationOpen);
+        btn.classList.toggle("on", state.registrationOpen);
+        btn.setAttribute("aria-checked", String(state.registrationOpen));
       }
       renderSide();
       toast(state.registrationOpen ? "已开放注册" : "已关闭注册");
@@ -659,11 +707,11 @@ function renderAdmServer(pane, data) {
       const text = $("maintTextInput").value.trim();
       await apply(!state.maintenance, text);
       const st = $("maintState");
-      if (st) st.textContent = state.maintenance ? "维护中（仅管理员可访问）" : "正常服务中";
+      if (st) st.textContent = state.maintenance ? "维护中：普通用户只能看到维护页。" : "正常服务中。";
       const btn = $("maintToggle");
       if (btn) {
-        btn.textContent = state.maintenance ? "关闭维护" : "开启维护";
-        btn.classList.toggle("ghost", !state.maintenance);
+        btn.classList.toggle("on", state.maintenance);
+        btn.setAttribute("aria-checked", String(state.maintenance));
       }
       toast(state.maintenance ? "已开启维护模式" : "已关闭维护模式");
     } catch (e) { toast(e.message || "操作失败"); }

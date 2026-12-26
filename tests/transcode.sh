@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# On-demand transcoding and retry integration test: starts a temporary instance (production data is untouched).
+# Pre-transcoding queue integration test: a temporary instance converts queued files in the
+# background (production data is untouched).
 # Usage: BIN=target/release/shortstube tests/transcode.sh
 set -u
 BIN="${BIN:-target/release/shortstube}"
@@ -44,6 +45,8 @@ path = "$TMP/media"
 [media]
 transcode = true
 transcode_height = 240
+transcode_mode = "immediate"
+transcode_overwrite = false
 thumb_workers = 0
 EOF
 
@@ -55,42 +58,49 @@ code=$(curl -s -o /dev/null -w "%{http_code}" -c "$JAR" -H 'Content-Type: applic
   -d '{"username":"admin","password":"secret123"}' "$BASE/api/register")
 check "$code" 200 "注册首个管理员"
 
-curl -s -b "$JAR" -X POST "$BASE/api/admin/scan" >/dev/null
-for _ in $(seq 1 50); do
-  st=$(curl -s -b "$JAR" "$BASE/api/admin/scan/status")
-  echo "$st" | grep -q '"running":false' && break
-  sleep 0.1
-done
-check "$(curl -s -b "$JAR" "$BASE/api/feed?limit=5" | grep -c '"title":"bad"')" 1 "扫描并索引 bad.mkv"
+stats() { curl -s -b "$JAR" "$BASE/api/admin/stats"; }
+wait_scan() {
+  for _ in $(seq 1 100); do
+    stats | grep -q '"running":false' && return 0
+    sleep 0.1
+  done
+  return 1
+}
 
-code=$(curl -s -b "$JAR" -o "$TMP/v1.json" -w "%{http_code}" "$BASE/api/video/1")
-[ "$code" = "503" ] && grep -q '"transcoding":true' "$TMP/v1.json" && ok "首次请求触发转码 503" || bad "首次请求触发转码" "code=$code body=$(cat "$TMP/v1.json")"
+curl -s -b "$JAR" -X POST "$BASE/api/admin/scan" >/dev/null
+wait_scan
+check "$(curl -s -b "$JAR" "$BASE/api/feed?limit=5" | grep -c '"title":"bad"')" 0 "待转码文件不出现在目录中"
+stats | grep -q '"transcode_pending":1' && ok "待转码队列计数" || bad "待转码队列计数" "$(stats)"
 
 failed=""
 for _ in $(seq 1 80); do
-  st=$(curl -s -b "$JAR" "$BASE/api/transcode/status/1")
-  echo "$st" | grep -q '"failed":true' && failed=1 && break
-  echo "$st" | grep -q '"ready":true' && break
+  s=$(stats)
+  echo "$s" | grep -q '"transcode_failed":1' && failed=1 && break
   sleep 0.25
 done
-check "$failed" 1 "损坏文件转码失败并留下 .failed 标记"
+check "$failed" 1 "损坏文件转码失败并标记"
 
-# After fixing the source file, call the retry endpoint
+retry=$(curl -s -b "$JAR" -X POST "$BASE/api/admin/transcode/retry")
+echo "$retry" | grep -q '"ok":true' && ok "重试接口" "$retry" || bad "重试接口" "$retry"
+
+# Replace the broken file with a real one; the next scan re-queues it and the worker converts it.
 ffmpeg -y -loglevel error -f lavfi -i testsrc=duration=2:size=320x240:rate=24 \
   -f lavfi -i sine=frequency=440:duration=2 \
   -c:v libx264 -pix_fmt yuv420p -c:a aac "$TMP/media/bad.mkv"
-curl -s -b "$JAR" -X POST "$BASE/api/transcode/retry/1" > "$TMP/retry.json"
-grep -q '"ok":true' "$TMP/retry.json" && ok "调用重试接口" "$(cat "$TMP/retry.json")" || bad "调用重试接口" "$(cat "$TMP/retry.json")"
-
+curl -s -b "$JAR" -X POST "$BASE/api/admin/scan" >/dev/null
+wait_scan
 ready=""
 for _ in $(seq 1 120); do
-  st=$(curl -s -b "$JAR" "$BASE/api/transcode/status/1")
-  echo "$st" | grep -q '"ready":true' && ready=1 && break
+  s=$(stats)
+  echo "$s" | grep -q '"transcode_pending":0' && echo "$s" | grep -q '"transcode_failed":0' && ready=1 && break
   sleep 0.25
 done
-check "$ready" 1 "重试后转码成功 ready=true"
-code=$(curl -s -b "$JAR" -o /dev/null -w "%{http_code}" -r 0-99 "$BASE/api/video/1")
-check "$code" 206 "转码缓存支持 Range 播放"
+check "$ready" 1 "队列清空（转换完成）"
+[ -f "$TMP/media/bad.transcoded.mp4" ] && ok "副本模式写入 .transcoded.mp4" || bad "副本模式写入 .transcoded.mp4"
+check "$(curl -s -b "$JAR" "$BASE/api/feed?limit=5" | grep -c '"title":"bad"')" 1 "转换后的视频出现在目录中"
+id=$(curl -s -b "$JAR" "$BASE/api/feed?limit=5" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -1)
+code=$(curl -s -b "$JAR" -o /dev/null -w "%{http_code}" -r 0-99 "$BASE/api/video/$id")
+check "$code" 206 "转换后的视频支持 Range 播放"
 
 echo
 if [ "$FAILS" -eq 0 ]; then echo "全部通过"; exit 0; fi

@@ -1397,3 +1397,38 @@ svg.dot { stroke: none; fill: currentColor; }
 @media (prefers-reduced-motion: reduce) {
   .splash { transition: none; }
 }
+
+/* ---- Switch (on/off slider used by the admin page) ---- */
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 2.85rem;
+  height: 1.55rem;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-inset);
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease;
+  touch-action: manipulation;
+}
+.switch .switch-knob {
+  position: absolute;
+  top: 50%;
+  left: .22rem;
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 50%;
+  background: var(--text-dim);
+  transform: translateY(-50%);
+  transition: transform .18s ease, background-color .16s ease;
+}
+.switch.on { background: var(--ink); border-color: var(--ink); }
+.switch.on .switch-knob { transform: translate(1.28rem, -50%); background: var(--on-ink); }
+.switch:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+/* ---- Transcode schedule inputs ---- */
+.time-row { display: flex; align-items: center; gap: .5rem; }
+.time-row .field { max-width: 8.5rem; }
+.time-sep { color: var(--text-dim); font-size: .8125rem; }
+.tc-row { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }

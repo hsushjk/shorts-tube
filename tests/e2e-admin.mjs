@@ -79,7 +79,7 @@ ok(!(await ev(`!!document.querySelector('#scanForce')`)), "已移除强制扫描
 await ev(`document.querySelector('.adm-tab[data-tab="libraries"]').click()`);
 await wait(300);
 ok(await ev(`!!document.querySelector('#scanBtn') && document.querySelectorAll('.adm-lib-row').length >= 1`), "媒体库页有库列表和扫描按钮");
-ok(await ev(`!!document.querySelector('#libAdd') && !!document.querySelector('#probeBtn') && !!document.querySelector('#libExt') && !!document.querySelector('#libHeight') && document.querySelectorAll('.seg button[data-pref="libTc"]').length === 2 && !!document.querySelector('#scanCfgSave')`), "媒体库页有新增入口、重新探测编码与扫描/转码设置");
+ok(await ev(`!!document.querySelector('#libAdd') && !!document.querySelector('#probeBtn') && !!document.querySelector('#libExt') && !!document.querySelector('#libHeight') && !!document.querySelector('#libStart') && !!document.querySelector('#libEnd') && !!document.querySelector('#tcRetry') && document.querySelectorAll('.seg button[data-pref="libTc"]').length === 2 && document.querySelectorAll('.seg button[data-pref="libMode"]').length === 2 && document.querySelectorAll('.seg button[data-pref="libTarget"]').length === 2 && !!document.querySelector('#scanCfgSave')`), "媒体库页有新增入口、重新探测编码与转码队列设置");
 
 await ev(`document.querySelector('.adm-tab[data-tab="announcement"]').click()`);
 await wait(300);
@@ -91,7 +91,7 @@ ok(await ev(`!!document.querySelector('#cbLabel') && !!document.querySelector('#
 
 await ev(`document.querySelector('.adm-tab[data-tab="server"]').click()`);
 await wait(300);
-ok(await ev(`!!document.querySelector('#srvHost') && !!document.querySelector('#srvSave') && !!document.querySelector('#brandTagline') && !!document.querySelector('#brandReset') && !!document.querySelector('#maintToggle') && document.querySelectorAll('.seg button[data-pref="srvTrust"]').length === 2 && !document.querySelector('#srvExt') && !document.querySelector('#srvHeight')`), "服务器页含监听/信任代理/副标题控件且不含转码设置");
+ok(await ev(`!!document.querySelector('#srvHost') && !!document.querySelector('#srvSave') && !!document.querySelector('#brandTagline') && !!document.querySelector('#brandReset') && !!document.querySelector('#maintToggle') && document.querySelectorAll('.seg button[data-pref="srvTrust"]').length === 2 && document.querySelectorAll('.adm-pane .switch').length === 3 && !document.querySelector('#srvExt') && !document.querySelector('#srvHeight')`), "服务器页含监听/信任代理/副标题与三个开关且不含转码设置");
 
 const saveBtns = await ev(`Array.from(document.querySelectorAll('.adm-pane .adm-save .btn-wide')).map(b => ({ w: b.getBoundingClientRect().width, green: getComputedStyle(b).backgroundColor }))`);
 ok(saveBtns.length === 1 && saveBtns[0].green === "rgb(31, 136, 61)", "服务器页底部唯一绿色保存按钮", saveBtns);

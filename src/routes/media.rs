@@ -17,72 +17,15 @@ pub(super) async fn stream_video(State(st): State<Arc<AppState>>, h: HeaderMap, 
     let Some((media, path)) = authorized_media(&st, user.as_ref(), id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
-    if !transcode::needs_transcode(&st.config(), &media) {
-        return serve_file_range(&path, &h).await;
-    }
-    // On-demand transcoding required: stream the cached file if ready, return 503 if a previous attempt failed,
-    let cache = transcode::cache_path(&st, id);
-    if cache.exists() {
-        return serve_file_range(&cache, &h).await;
-    }
-    if transcode::failed_marker(&cache).exists() {
+    // Entries waiting for conversion are not listed anywhere; direct requests get a clear answer.
+    if media.status != crate::db::STATUS_READY {
         return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "转码失败", "failed": true })),
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "该视频正在转码，完成后可播放", "pending": true })),
         )
             .into_response();
     }
-    let started = transcode::start(&st, id, path.clone());
-    let mut res = (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({
-            "error": if started { "正在转码，请稍候" } else { "正在转码或转码队列已满，请稍候" },
-            "transcoding": true
-        })),
-    )
-        .into_response();
-    res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
-    res
-}
-
-pub(super) async fn api_transcode_status(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
-    let user = current_user(&st, &h);
-    let Some((media, src)) = authorized_media(&st, user.as_ref(), id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
-    };
-    let needs = transcode::needs_transcode(&st.config(), &media);
-    let cache = transcode::cache_path(&st, id);
-    let failed = transcode::failed_marker(&cache).exists();
-    // Start transcoding when polling if not yet started (idempotent; same effect as the first /api/video request).
-    if needs && !cache.exists() && !failed {
-        transcode::start(&st, id, src);
-    }
-    let running = st.transcode.lock().map(|m| m.contains_key(&id)).unwrap_or(false);
-    Json(json!({
-        "needs": needs,
-        "ready": cache.exists(),
-        "running": running,
-        "failed": failed,
-    }))
-    .into_response()
-}
-
-/// Retries a failed on-demand transcode: clears the `.failed` marker and starts a new background job.
-pub(super) async fn api_transcode_retry(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
-    let user = current_user(&st, &h);
-    let Some((media, src)) = authorized_media(&st, user.as_ref(), id) else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
-    };
-    if !transcode::needs_transcode(&st.config(), &media) {
-        return Json(json!({ "ok": true, "needs": false, "started": false })).into_response();
-    }
-    let cache = transcode::cache_path(&st, id);
-    if cache.exists() {
-        return Json(json!({ "ok": true, "needs": true, "ready": true, "started": false })).into_response();
-    }
-    let _ = std::fs::remove_file(transcode::failed_marker(&cache));
-    let started = transcode::start(&st, id, src);
-    Json(json!({ "ok": true, "needs": true, "started": started })).into_response()
+    serve_file_range(&path, &h).await
 }
 
 #[derive(Deserialize)]

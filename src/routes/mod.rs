@@ -120,6 +120,33 @@ async fn stop_scan(scan: &Arc<ScanState>) {
     }
 }
 
+/// Stops conversion and any running scan, then starts a fresh scan. Conversion resumes when the scan
+/// finishes; an in-flight ffmpeg process is terminated first so no work overlaps the index rewrite.
+async fn rescan_after_change(st: &Arc<AppState>) {
+    stop_scan(&st.scan).await;
+    transcode::pause(st);
+    let started = st.scan.spawn_scan(
+        Arc::clone(&st.config()),
+        st.db.clone(),
+        st.data_dir.clone(),
+        false,
+    );
+    if started {
+        let st2 = Arc::clone(st);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                if !st2.scan.is_running() {
+                    transcode::resume(&st2);
+                    break;
+                }
+            }
+        });
+    } else {
+        transcode::resume(st);
+    }
+}
+
 pub fn app(state: Arc<AppState>) -> Router {
     // Map /static/* to web/static/.
     let web = ServeDir::new(state.web_dir.join("static")).append_index_html_on_directories(false);
@@ -160,8 +187,6 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/ass/{id}", get(get_ass))
         .route("/api/sub/{id}/{idx}", get(get_sub))
         .route("/api/progress", post(api_progress))
-        .route("/api/transcode/status/{id}", get(api_transcode_status))
-        .route("/api/transcode/retry/{id}", post(api_transcode_retry))
         // ---- Administration ----
         .route("/api/admin/scan", post(api_scan))
         .route("/api/admin/scan/status", get(api_scan_status))
@@ -173,6 +198,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/admin/users", get(api_admin_users))
         .route("/api/admin/users/role", put(api_admin_set_role))
         .route("/api/admin/stats", get(api_admin_stats))
+        .route("/api/admin/transcode/retry", post(api_admin_transcode_retry))
         .route("/api/admin/settings", get(api_admin_settings))
         .route("/api/admin/announcement", put(api_admin_announcement))
         .route("/api/admin/maintenance", put(api_admin_maintenance))
@@ -317,10 +343,12 @@ struct VideoDto {
 }
 
 fn strip_ext(name: &str) -> String {
-    match name.rsplit_once('.') {
+    let stem = match name.rsplit_once('.') {
         Some((stem, ext)) if ext.len() <= 5 => stem.to_string(),
         _ => name.to_string(),
-    }
+    };
+    // Converted copies keep a ".transcoded" marker on disk; the catalogue shows the clean title.
+    stem.strip_suffix(".transcoded").map(|s| s.to_string()).unwrap_or(stem)
 }
 
 fn to_dto(cfg: &Config, v: VideoRow) -> VideoDto {
@@ -336,7 +364,7 @@ fn to_dto(cfg: &Config, v: VideoRow) -> VideoDto {
         .enumerate()
         .map(|(idx, t)| SubDto { idx, kind: t.kind.clone(), label: t.label.clone() })
         .collect();
-    let needs_transcode = transcode::needs_transcode(cfg, &v);
+    let needs_transcode = transcode::needs_transcode(cfg, &v.rel_path, &v.vcodec, &v.acodec);
     VideoDto {
         id: v.id,
         library_id: v.library_id,

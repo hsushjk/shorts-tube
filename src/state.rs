@@ -18,8 +18,10 @@ pub struct AppState {
     pub presence: Mutex<HashMap<String, i64>>,
     /// Login/registration rate limits: key -> attempt timestamps in the current window. In-memory only.
     pub rate: Mutex<HashMap<String, Vec<i64>>>,
-    /// On-demand transcodes in progress: media id -> start time (Unix seconds).
-    pub transcode: Mutex<HashMap<i64, i64>>,
+    /// PID of the conversion process currently running, used to stop it when the library changes.
+    pub transcode_child: Mutex<Option<u32>>,
+    /// Suspends the background conversion worker while a scan or library change is in progress.
+    pub transcode_paused: std::sync::atomic::AtomicBool,
     /// Thumbnails being extracted on demand: media ids (prevents duplicate ffmpeg work).
     pub thumb_inflight: Mutex<HashSet<i64>>,
 }
