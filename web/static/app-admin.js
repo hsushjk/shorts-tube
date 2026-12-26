@@ -210,7 +210,7 @@ function renderAdmLibraries(pane, data) {
           </div>
         </div>
         <div class="adm-frow">
-          <label>清晰度</label>
+          <label>转码后清晰度</label>
           <div class="adm-fctl">
             ${segHtml("libHeight", [["1080", "1080p"], ["720", "720p"], ["480", "480p"], ["360", "360p"]], quality)}
             <span class="hint">低于该清晰度的视频保持原样，不会被放大。</span>
