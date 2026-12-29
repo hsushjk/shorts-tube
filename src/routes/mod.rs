@@ -198,6 +198,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/admin/users", get(api_admin_users))
         .route("/api/admin/users/role", put(api_admin_set_role))
         .route("/api/admin/stats", get(api_admin_stats))
+        .route(
+            "/api/admin/thumbnails/status",
+            get(api_admin_thumbnails_status),
+        )
         .route("/api/admin/transcode/retry", post(api_admin_transcode_retry))
         .route("/api/admin/settings", get(api_admin_settings))
         .route("/api/admin/announcement", put(api_admin_announcement))

@@ -741,6 +741,36 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
         .into_response()
 }
 
+pub(super) async fn api_admin_thumbnails_status(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
+    }
+    let pending = match st.db.pending_thumb_count() {
+        Ok(count) => count,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+                .into_response();
+        }
+    };
+    let active = match st.thumb_inflight.lock() {
+        Ok(inflight) => inflight.len(),
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": format!("读取封面任务状态失败: {e}") })),
+            )
+                .into_response();
+        }
+    };
+    Json(json!({ "pending": pending, "active": active })).into_response()
+}
+
 /// Clears failure marks on queued conversions so the worker picks them up again on its next pass.
 pub(super) async fn api_admin_transcode_retry(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if let Err(r) = require_admin(&st, &h) {

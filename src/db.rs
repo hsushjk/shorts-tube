@@ -583,6 +583,16 @@ impl Db {
         Ok(rows)
     }
 
+    pub fn pending_thumb_count(&self) -> Result<i64> {
+        let c = self.conn.lock().unwrap();
+        let count = c.query_row(
+            "SELECT COUNT(*) FROM media WHERE thumb_ready = 0 AND missing = 0",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(count)
+    }
+
     pub fn get_media(&self, id: i64) -> Result<Option<VideoRow>> {
         let c = self.conn.lock().unwrap();
         let row = c
@@ -1099,6 +1109,19 @@ mod tests {
             let rel = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
             db.upsert_media(lib, &rel, folder, &name, 100 + i, 1000 + i, false, "").unwrap();
         }
+    }
+
+    #[test]
+    fn pending_thumb_count_tracks_ready_media() {
+        let (db, p) = temp_db("thumb-count");
+        seed_media(&db, "lib1", 3);
+        assert_eq!(db.pending_thumb_count().unwrap(), 3);
+
+        let id = db.pending_thumbs("lib1", 1).unwrap()[0].0;
+        db.set_thumb_ready(id).unwrap();
+        assert_eq!(db.pending_thumb_count().unwrap(), 2);
+
+        cleanup(&p);
     }
 
     #[test]

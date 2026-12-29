@@ -1,5 +1,6 @@
 "use strict";
 
+let thumbStatusTimer = null;
 
 /* ---------------- Administration ---------------- */
 const ADM_TABS = [
@@ -38,6 +39,8 @@ async function renderAdmin() {
 }
 
 function renderAdminBody(data) {
+  clearTimeout(thumbStatusTimer);
+  thumbStatusTimer = null;
   const body = $("adminBody");
   if (!body) return;
   const tab = ADM_TABS.some(([k]) => k === state.adminTab) ? state.adminTab : "overview";
@@ -105,9 +108,27 @@ function renderAdmOverview(pane, data) {
         <div class="row"><span class="k">数据目录</span><span class="v">${escapeHtml(s.data_dir || "")}</span></div>
         <div class="row"><span class="k">配置文件</span><span class="v">${escapeHtml(s.config_path || "")}</span></div>
         <div class="row"><span class="k">扫描状态</span><span class="v" id="scanInfo">…</span></div>
+        <div class="row"><span class="k">封面生成</span><span class="v" id="thumbInfo">读取中…</span></div>
       </div>
     </section>`;
   pollScanOnce();
+  pollThumbStatus($("thumbInfo"));
+}
+
+async function pollThumbStatus(hint) {
+  if (!state.admin || !hint?.isConnected) return;
+  try {
+    const status = await api("/api/admin/thumbnails/status");
+    if (!hint.isConnected) return;
+    const active = Number(status.active) || 0;
+    const pending = Number(status.pending) || 0;
+    hint.textContent = active
+      ? `正在生成 ${active} 个 · 未就绪 ${pending}`
+      : `空闲 · 未就绪 ${pending}`;
+  } catch (e) {
+    if (hint.isConnected) hint.textContent = `状态读取失败：${e.message || "请求失败"}`;
+  }
+  if (hint.isConnected) thumbStatusTimer = setTimeout(() => pollThumbStatus(hint), 3000);
 }
 
 function renderAdmLibraries(pane, data) {
