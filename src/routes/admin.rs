@@ -745,6 +745,67 @@ pub(super) async fn api_admin_custom_button_put(
     Json(json!({ "ok": true, "custom_button": custom_button_json(&st) })).into_response()
 }
 
+/// GET /api/admin/problems?kind=probe&limit=50&offset=0 — files needing manual attention.
+pub(super) async fn api_admin_problems(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<ProblemsQuery>) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
+    }
+    let kind = q.kind.clone().unwrap_or_else(|| "probe".into());
+    let limit = q.limit.unwrap_or(50).clamp(1, 500);
+    let offset = q.offset.unwrap_or(0).max(0);
+    let counts = match st.db.problem_counts() {
+        Ok(c) => c,
+        Err(e) => return internal_error(e),
+    };
+    let items = match st.db.problem_rows(&kind, limit, offset) {
+        Ok(rows) => rows,
+        Err(e) => return internal_error(e),
+    };
+    let cfg = st.config();
+    let rows: Vec<_> = items
+        .into_iter()
+        .map(|(id, library_id, folder, file_name, mtime)| {
+            let lib_name = cfg
+                .libraries
+                .iter()
+                .find(|l| l.id == library_id)
+                .map(|l| l.name.clone())
+                .unwrap_or_else(|| library_id.clone());
+            json!({
+                "id": id,
+                "library": lib_name,
+                "folder": folder,
+                "name": file_name,
+                "reason": match kind.as_str() {
+                    "missing" => "文件不存在",
+                    "transcode" => "转码失败",
+                    "pending" => "等待处理",
+                    _ => "无法读取编码",
+                },
+                "mtime": mtime,
+            })
+        })
+        .collect();
+    Json(json!({
+        "kind": kind,
+        "counts": {
+            "probe": counts.0,
+            "transcode": counts.1,
+            "missing": counts.2,
+            "pending": counts.3,
+        },
+        "items": rows,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct ProblemsQuery {
+    kind: Option<String>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
 pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if let Err(r) = require_admin(&st, &h) {
         return r;

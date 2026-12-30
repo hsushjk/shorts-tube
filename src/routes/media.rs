@@ -60,8 +60,13 @@ pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, 
     };
     let pos = req.position.min(86400.0);
     let dur = req.duration.clamp(0.0, 86400.0);
+    // Without a known duration we cannot tell whether the position is near the end, so we keep
+    // the request but do not persist a bookmark (a 0-minute "resume" would be wrong).
+    if dur <= 0.0 {
+        return Json(json!({ "ok": true, "saved": false })).into_response();
+    }
     // Ignore positions within 2 seconds of the start or end, and clear any existing bookmark.
-    if pos < 2.0 || (dur > 0.0 && pos > dur - 2.0) {
+    if pos < 2.0 || pos > dur - 2.0 {
         let _ = st.db.delete_progress(user.id, media.id);
         return Json(json!({ "ok": true, "saved": false })).into_response();
     }
@@ -267,6 +272,19 @@ pub(super) async fn serve_file_range(path: &StdPath, h: &HeaderMap) -> Response 
         return StatusCode::NOT_FOUND.into_response();
     };
     let size = meta.len();
+    // Strong validator built from size + mtime: lets browsers keep the file cached and revalidate
+    // seeks with a cheap 304 instead of re-downloading megabytes over the LAN.
+    let etag = etag_for(&meta);
+    if let Some(raw) = h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
+        if raw.split(',').any(|t| {
+            let t = t.trim();
+            t == "*" || t == etag || t.strip_prefix("W/") == Some(etag.as_str())
+        }) {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::ETAG, etag.parse().unwrap());
+            return (StatusCode::NOT_MODIFIED, headers).into_response();
+        }
+    }
     if size == 0 {
         let mut headers = HeaderMap::new();
         headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
@@ -307,6 +325,7 @@ pub(super) async fn serve_file_range(path: &StdPath, h: &HeaderMap) -> Response 
     let reader = tokio::io::AsyncReadExt::take(file, len);
     let stream = tokio_util::io::ReaderStream::with_capacity(reader, 256 * 1024);
     let mut headers = HeaderMap::new();
+    headers.insert(header::ETAG, etag.parse().unwrap());
     headers.insert(header::CONTENT_TYPE, ctype.parse().unwrap());
     headers.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     headers.insert(header::CONTENT_LENGTH, len.to_string().parse().unwrap());
@@ -314,6 +333,18 @@ pub(super) async fn serve_file_range(path: &StdPath, h: &HeaderMap) -> Response 
         headers.insert(header::CONTENT_RANGE, format!("bytes {start}-{end}/{size}").parse().unwrap());
     }
     (status, headers, Body::from_stream(stream)).into_response()
+}
+
+/// ETag for a media file: size + mtime (second and nanosecond parts) in a quoted string.
+fn etag_for(meta: &std::fs::Metadata) -> String {
+    use std::time::UNIX_EPOCH;
+    let (secs, nanos) = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| (d.as_secs(), d.subsec_nanos()))
+        .unwrap_or((0, 0));
+    format!("\"{}-{secs}-{nanos}\"", meta.len())
 }
 
 /// Parses a single `Range: bytes=...` header.

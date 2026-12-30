@@ -234,6 +234,7 @@ GET  /api/admin/users       POST /api/admin/users/create  /delete  /password
 PUT  /api/admin/users/role
 GET  /api/admin/stats       概览（含在线人数、流水线状态与待转码/封面计数）
 GET  /api/admin/thumbnails/status  封面生成状态（活跃任务与未就绪数量）
+GET  /api/admin/problems?kind=probe|transcode|missing|pending  问题文件清单（探测/转码失败、缺失、待处理）
 GET  /api/admin/settings
 PUT  /api/admin/announcement  /api/admin/maintenance  /api/admin/registration  /api/admin/splash
 GET  /api/admin/branding    PUT 上传/改名；POST /api/admin/branding/reset

@@ -104,6 +104,14 @@
 
       /* Admin - tabs and overview */
       "概览": "Overview",
+      "问题文件": "Problem files",
+      "探测失败": "Probe failed",
+      "文件缺失": "Missing file",
+      "等待处理": "Waiting",
+      "没有该类问题。": "No items of this kind.",
+      "无法读取编码": "Unreadable codec info",
+      "文件不存在": "File missing",
+      "列出流水线无法自动处理的条目。点“重新扫描”会重试探测与转码失败项；文件缺失项在文件恢复后会自动回填。": "Lists entries the pipeline cannot finish on its own. Re-scan retries probe and transcode failures; missing files return automatically once the file is back.",
       "媒体库": "Libraries",
       "成员": "Users",
       "公告": "Announcement",

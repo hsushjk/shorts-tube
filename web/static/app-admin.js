@@ -11,6 +11,7 @@ const ADM_TABS = [
   ["overview", "概览"],
   ["libraries", "媒体库"],
   ["activity", "活动"],
+  ["problems", "问题文件"],
   ["users", "成员"],
   ["announcement", "公告"],
   ["custom", "自定义按钮"],
@@ -103,6 +104,7 @@ function renderAdminBody(data) {
     overview: renderAdmOverview,
     libraries: renderAdmLibraries,
     activity: renderAdmActivity,
+    problems: renderAdmProblems,
     users: renderAdmUsers,
     announcement: renderAdmAnnouncement,
     custom: renderAdmCustom,
@@ -536,6 +538,48 @@ function renderAdmLibraries(pane, data) {
   });
   renderPipelineStatus();
   startPipelinePolling();
+}
+
+/* ---------------- Problems ---------------- */
+function renderAdmProblems(pane, _data) {
+  const kinds = [["probe", "探测失败"], ["transcode", "转码失败"], ["missing", "文件缺失"], ["pending", "等待处理"]];
+  pane.innerHTML = `
+    <section class="adm-sec">
+      <h3>问题文件</h3>
+      <p class="hint">列出流水线无法自动处理的条目。点“重新扫描”会重试探测与转码失败项；文件缺失项在文件恢复后会自动回填。</p>
+      <div class="adm-stat-grid" id="admProbCounts"></div>
+      <div class="adm-tabs" id="admProbFilters">${kinds.map(([k, l]) => `<button class="adm-tab" data-kind="${k}">${l}</button>`).join("")}</div>
+      <div class="adm-rows" id="admProbList"><div class="empty-hint">加载中…</div></div>
+    </section>`;
+  const load = async (kind) => {
+    state.admProbKind = kind;
+    pane.querySelectorAll("[data-kind]").forEach((b) => b.classList.toggle("active", b.dataset.kind === kind));
+    const list = $("admProbList");
+    try {
+      const r = await api(`/api/admin/problems?kind=${encodeURIComponent(kind)}&limit=200`);
+      const c = r.counts || {};
+      $("admProbCounts").innerHTML = kinds
+        .map(([k, l]) => `<div class="adm-stat"><span class="k">${l}</span><span class="v">${c[k] ?? 0}</span></div>`)
+        .join("");
+      const items = r.items || [];
+      if (!items.length) {
+        list.innerHTML = `<div class="empty-hint">没有该类问题。</div>`;
+        return;
+      }
+      list.innerHTML = items
+        .map((v) => `<div class="adm-lib-row">
+          <div class="u-main">
+            <div class="u-name">${escapeHtml(v.name)}</div>
+            <div class="u-sub">${escapeHtml(v.library)}${v.folder ? " / " + escapeHtml(v.folder) : ""} · #${v.id} · ${escapeHtml(v.reason)}</div>
+          </div>
+        </div>`)
+        .join("");
+    } catch (e) {
+      list.innerHTML = `<div class="hint">${escapeHtml(e.message || "加载失败")}</div>`;
+    }
+  };
+  pane.querySelectorAll("[data-kind]").forEach((b) => b.addEventListener("click", () => load(b.dataset.kind)));
+  load(state.admProbKind || "probe");
 }
 
 /* ---------------- Activity ---------------- */

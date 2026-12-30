@@ -12,7 +12,46 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
 pub struct Db {
-    conn: Arc<Mutex<Connection>>,
+    pool: Arc<Pool>,
+}
+
+/// A small pool of SQLite connections.
+///
+/// SQLite in WAL mode allows many concurrent readers alongside a single writer. Sharing one
+/// `Mutex<Connection>` serialised the entire application (feeds, posters, presence, the scan
+/// pipeline) behind one lock. The pool keeps the single-writer guarantee — write transactions
+/// still serialise through `busy_timeout` — while letting reads run in parallel.
+struct Pool {
+    path: std::path::PathBuf,
+    max: usize,
+    idle: Mutex<Vec<Connection>>,
+    live: Mutex<usize>,
+    cv: std::sync::Condvar,
+}
+
+/// Borrowed connection returned to the pool on drop.
+pub(crate) struct ConnGuard<'a> {
+    pool: &'a Pool,
+    conn: Option<Connection>,
+}
+
+impl std::ops::Deref for ConnGuard<'_> {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        self.conn.as_ref().expect("连接已被归还")
+    }
+}
+
+impl Drop for ConnGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.conn.take() {
+            {
+                let mut idle = self.pool.idle.lock().unwrap_or_else(|e| e.into_inner());
+                idle.push(c);
+            }
+            self.pool.cv.notify_one();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -27,6 +66,34 @@ pub struct User {
 pub const STATUS_READY: i64 = 0;
 pub const STATUS_PENDING: i64 = 1;
 pub const STATUS_RETIRED: i64 = 2;
+
+/// Opens one connection with the pragmas and the deterministic shuffle function every connection
+/// needs. Called once for the initial connection and again whenever the pool grows.
+fn open_conn(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    // Wait up to 5s for a writer instead of failing instantly with SQLITE_BUSY.
+    conn.pragma_update(None, "busy_timeout", 5000)?;
+    // Deterministic feed hash: st_rank(seed, id) = splitmix64(id + seed * golden ratio).
+    // Registered as a SQLite scalar function so ORDER BY st_rank(?, id) shuffles inside SQL.
+    conn.create_scalar_function(
+        "st_rank",
+        2,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
+            | rusqlite::functions::FunctionFlags::SQLITE_UTF8,
+        |ctx| {
+            let seed = ctx.get::<i64>(0)? as u64;
+            let id = ctx.get::<i64>(1)? as u64;
+            Ok(rank_hash(seed, id))
+        },
+    )?;
+    Ok(conn)
+}
+
+/// One row of the admin "问题文件" list: (id, library_id, folder, file_name, mtime).
+pub type ProblemRow = (i64, String, String, String, i64);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VideoRow {
@@ -59,38 +126,54 @@ impl Db {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let conn = Connection::open(path)?;
+        let conn = open_conn(path)?;
         // The database holds password hashes and session tokens: keep it owner-only.
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         }
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
-        conn.pragma_update(None, "foreign_keys", "ON")?;
-        // Wait up to 5s for a writer instead of failing instantly with SQLITE_BUSY.
-        conn.pragma_update(None, "busy_timeout", 5000)?;
-        // Deterministic feed hash: st_rank(seed, id) = splitmix64(id + seed * golden ratio).
-        // Registered as a SQLite scalar function so ORDER BY st_rank(?, id) shuffles inside SQL.
-        conn.create_scalar_function(
-            "st_rank",
-            2,
-            rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC
-                | rusqlite::functions::FunctionFlags::SQLITE_UTF8,
-            |ctx| {
-                let seed = ctx.get::<i64>(0)? as u64;
-                let id = ctx.get::<i64>(1)? as u64;
-                Ok(rank_hash(seed, id))
-            },
-        )?;
-        let db = Db { conn: Arc::new(Mutex::new(conn)) };
+        let db = Db {
+            pool: Arc::new(Pool {
+                path: path.to_path_buf(),
+                max: 8,
+                idle: Mutex::new(vec![conn]),
+                live: Mutex::new(1),
+                cv: std::sync::Condvar::new(),
+            }),
+        };
         db.migrate()?;
         Ok(db)
     }
 
+    /// Borrows a pooled connection, opening a new one while the pool has spare capacity and
+    /// waiting for a free one otherwise. Connections are returned on drop.
+    pub(crate) fn acquire(&self) -> ConnGuard<'_> {
+        let mut idle = self.pool.idle.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(conn) = idle.pop() {
+                return ConnGuard { pool: &self.pool, conn: Some(conn) };
+            }
+            let can_open = {
+                let mut live = self.pool.live.lock().unwrap_or_else(|e| e.into_inner());
+                if *live < self.pool.max {
+                    *live += 1;
+                    true
+                } else {
+                    false
+                }
+            };
+            if can_open {
+                drop(idle);
+                let conn = open_conn(&self.pool.path).expect("打开 SQLite 连接失败");
+                return ConnGuard { pool: &self.pool, conn: Some(conn) };
+            }
+            idle = self.pool.cv.wait(idle).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
     fn migrate(&self) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         // Every schema change runs inside one transaction, so an interrupted upgrade rolls back
         // instead of leaving a half-applied schema behind.
         let tx = c.unchecked_transaction()?;
@@ -206,6 +289,9 @@ impl Db {
             // Millisecond mtime (0 for rows indexed before this column existed: those fall back
             // to the whole-second `mtime` so they are not all treated as changed at once).
             ("mtime_ms", "INTEGER NOT NULL DEFAULT 0"),
+            // Set when ffprobe fails outright (unreadable/corrupt file): keeps the row out of the
+            // probe queue so a broken file cannot be re-probed on every scan forever.
+            ("probe_failed", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.iter().any(|c| c == name) {
                 tx.execute(&format!("ALTER TABLE media ADD COLUMN {name} {decl}"), [])?;
@@ -221,21 +307,28 @@ impl Db {
             "CREATE INDEX IF NOT EXISTS idx_media_lib_ready ON media(library_id, status, missing)",
             [],
         )?;
-        tx.pragma_update(None, "user_version", 1)?;
+        // Schema version: bump whenever the statements above gain a new step. A database written
+        // by a newer build is rejected instead of being silently half-understood.
+        const SCHEMA_VERSION: i64 = 2;
+        let ver: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if ver > SCHEMA_VERSION {
+            anyhow::bail!("数据库由更新版本的程序创建（schema {ver} > {SCHEMA_VERSION}），请升级程序");
+        }
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
     }
 
     // ---------- Users ----------
     pub fn user_count(&self) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         Ok(c.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
     }
 
     /// Insert a user whose role is derived atomically from the row count: the very
     /// first account becomes the administrator. Avoids the count-then-insert race.
     pub fn create_user_auto_role(&self, username: &str, password_hash: &str) -> Result<(i64, String)> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "INSERT INTO users (username, password_hash, role, created_at)
              VALUES (?1, ?2, CASE WHEN (SELECT COUNT(*) FROM users) = 0 THEN 'admin' ELSE 'user' END, ?3)",
@@ -247,7 +340,7 @@ impl Db {
     }
 
     pub fn create_user(&self, username: &str, password_hash: &str, role: &str) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "INSERT INTO users (username, password_hash, role, created_at) VALUES (?1, ?2, ?3, ?4)",
             params![username, password_hash, role, now()],
@@ -256,7 +349,7 @@ impl Db {
     }
 
     pub fn find_user_by_name(&self, username: &str) -> Result<Option<(User, String)>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let row = c
             .query_row(
                 "SELECT id, username, role, created_at, password_hash FROM users WHERE username = ?1",
@@ -273,7 +366,7 @@ impl Db {
     }
 
     pub fn find_user_by_id(&self, id: i64) -> Result<Option<User>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let row = c
             .query_row(
                 "SELECT id, username, role, created_at FROM users WHERE id = ?1",
@@ -285,7 +378,7 @@ impl Db {
     }
 
     pub fn list_users(&self) -> Result<Vec<User>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st = c.prepare("SELECT id, username, role, created_at FROM users ORDER BY id")?;
         let rows = st
             .query_map([], |r| Ok(User { id: r.get(0)?, username: r.get(1)?, role: r.get(2)?, created_at: r.get(3)? }))?
@@ -294,38 +387,38 @@ impl Db {
     }
 
     pub fn set_user_role(&self, id: i64, role: &str) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("UPDATE users SET role = ?1 WHERE id = ?2", params![role, id])?;
         Ok(())
     }
 
     pub fn set_user_password(&self, id: i64, password_hash: &str) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("UPDATE users SET password_hash = ?1 WHERE id = ?2", params![password_hash, id])?;
         Ok(())
     }
 
     pub fn delete_user_sessions(&self, user_id: i64) -> Result<usize> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let n = c.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])?;
         Ok(n)
     }
 
     pub fn delete_library_media(&self, library_id: &str) -> Result<usize> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let n = c.execute("DELETE FROM media WHERE library_id = ?1", params![library_id])?;
         Ok(n)
     }
 
     pub fn delete_user(&self, id: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("DELETE FROM users WHERE id = ?1", params![id])?;
         Ok(())
     }
 
     // ---------- Sessions ----------
     pub fn create_session(&self, token: &str, user_id: i64, ttl_days: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let exp = chrono::Utc::now() + chrono::Duration::days(ttl_days);
         c.execute(
             "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
@@ -335,7 +428,7 @@ impl Db {
     }
 
     pub fn user_for_session(&self, token: &str) -> Result<Option<User>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let row = c
             .query_row(
                 "SELECT u.id, u.username, u.role, u.created_at
@@ -349,14 +442,14 @@ impl Db {
     }
 
     pub fn delete_session(&self, token: &str) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("DELETE FROM sessions WHERE token = ?1", params![token])?;
         Ok(())
     }
 
     /// Delete all sessions for a user except the retained token (used after a password change).
     pub fn delete_other_sessions(&self, user_id: i64, keep_token: &str) -> Result<usize> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let n = c.execute(
             "DELETE FROM sessions WHERE user_id = ?1 AND token <> ?2",
             params![user_id, keep_token],
@@ -366,14 +459,14 @@ impl Db {
 
     /// Cheap readiness probe used by /healthz.
     pub fn ping(&self) -> bool {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.query_row("SELECT 1", [], |r| r.get::<_, i64>(0)).is_ok()
     }
 
     /// Flush the WAL into the main database file; called when the server shuts down so
     /// the `-wal` file does not keep growing between restarts.
     pub fn checkpoint(&self) {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         if let Err(e) = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
             tracing::warn!("WAL checkpoint 失败: {e}");
         }
@@ -381,14 +474,14 @@ impl Db {
 
     /// Remove expired sessions (called at startup).
     pub fn cleanup_expired_sessions(&self) -> Result<usize> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let n = c.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now()])?;
         Ok(n)
     }
 
     // ---------- Media index ----------
     pub fn media_count(&self, library_id: &str) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         Ok(c.query_row(
             "SELECT COUNT(*) FROM media WHERE library_id = ?1 AND missing = 0 AND status = 0",
             params![library_id],
@@ -398,7 +491,7 @@ impl Db {
 
     /// Published video count across every library (used by the admin status endpoint).
     pub fn media_count_all(&self) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         Ok(c.query_row(
             "SELECT COUNT(*) FROM media WHERE missing = 0 AND status = 0",
             [],
@@ -406,10 +499,54 @@ impl Db {
         )?)
     }
 
+    /// Counts of rows that need attention: probe failures, transcode failures, missing files and
+    /// rows still waiting in the pipeline. Drives the admin "问题文件" panel.
+    pub fn problem_counts(&self) -> Result<(i64, i64, i64, i64)> {
+        let c = self.acquire();
+        let mut st = c.prepare(
+            "SELECT
+                SUM(probe_failed = 1 AND missing = 0),
+                SUM(transcode_failed = 1 AND missing = 0),
+                SUM(missing = 1),
+                SUM(status = 1 AND missing = 0 AND transcode_failed = 0)
+             FROM media",
+        )?;
+        let row = st.query_row([], |r| {
+            Ok((
+                r.get::<_, Option<i64>>(0)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            ))
+        })?;
+        Ok(row)
+    }
+
+    /// Rows behind one problem kind (`probe` | `transcode` | `missing` | `pending`), newest first.
+    pub fn problem_rows(&self, kind: &str, limit: i64, offset: i64) -> Result<Vec<ProblemRow>> {
+        let filter = match kind {
+            "probe" => "probe_failed = 1 AND missing = 0",
+            "transcode" => "transcode_failed = 1 AND missing = 0",
+            "missing" => "missing = 1",
+            "pending" => "status = 1 AND missing = 0 AND transcode_failed = 0",
+            _ => "0",
+        };
+        let c = self.acquire();
+        let mut st = c.prepare(&format!(
+            "SELECT id, library_id, folder, file_name, mtime FROM media WHERE {filter} ORDER BY id DESC LIMIT ?1 OFFSET ?2"
+        ))?;
+        let rows = st
+            .query_map(params![limit, offset], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     /// All known entries in a library (used by scanning to detect additions, changes, and removals).
     /// Returns (id, rel_path, size, mtime, missing, has_ass, subs).
     pub fn media_index(&self, library_id: &str) -> Result<Vec<MediaIndexRow>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st = c.prepare(
             "SELECT id, rel_path, size, mtime, missing, has_ass, subs, status, mtime_ms
              FROM media WHERE library_id = ?1",
@@ -428,7 +565,7 @@ impl Db {
     /// `(id, folder, rel_path)` for every media row of a library. Used to clean up generated files
     /// (covers, transcoded copies) before a library is removed or its root path changes.
     pub fn library_media_paths(&self, library_id: &str) -> Result<Vec<(i64, String, String)>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st =
             c.prepare("SELECT id, folder, rel_path FROM media WHERE library_id = ?1")?;
         let rows = st
@@ -450,7 +587,7 @@ impl Db {
         has_ass: bool,
         subs: &str,
     ) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         // Entries start hidden (pending): they are only published after the mandatory pipeline
         // (probe -> transcode if needed -> cover) finishes.
         c.execute(
@@ -463,28 +600,29 @@ impl Db {
                 has_ass = excluded.has_ass,
                 subs = excluded.subs,
                 missing = 0,
-                probe_done = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                probe_done = CASE WHEN media.status = 2 THEN media.probe_done
+                                  WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                        AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                                   THEN media.probe_done ELSE 0 END,
-                vcodec = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                vcodec = CASE WHEN media.status = 2 THEN media.vcodec WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                    AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                               THEN media.vcodec ELSE '' END,
-                acodec = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                acodec = CASE WHEN media.status = 2 THEN media.acodec WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                    AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                               THEN media.acodec ELSE '' END,
-                width  = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                width  = CASE WHEN media.status = 2 THEN media.width WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                    AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                               THEN media.width ELSE 0 END,
-                height = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                height = CASE WHEN media.status = 2 THEN media.height WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                    AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                               THEN media.height ELSE 0 END,
-                thumb_ready = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                thumb_ready = CASE WHEN media.status = 2 THEN media.thumb_ready WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                         AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                                    THEN media.thumb_ready ELSE 0 END,
-                status = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                status = CASE WHEN media.status = 2 THEN 2 WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                    AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                               THEN media.status ELSE excluded.status END,
-                transcode_failed = CASE WHEN media.size = excluded.size AND media.mtime = excluded.mtime
+                transcode_failed = CASE WHEN media.status = 2 THEN media.transcode_failed WHEN media.size = excluded.size AND media.mtime = excluded.mtime
                                              AND (media.mtime_ms = excluded.mtime_ms OR media.mtime_ms = 0)
                                         THEN media.transcode_failed ELSE 0 END",
             params![library_id, rel_path, folder, file_name, size, mtime, mtime_ms, has_ass as i64, subs, STATUS_PENDING],
@@ -497,7 +635,7 @@ impl Db {
     }
 
     pub fn mark_missing(&self, ids: &[i64]) -> Result<usize> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let tx = c.unchecked_transaction()?;
         for id in ids {
             tx.execute("UPDATE media SET missing = 1 WHERE id = ?1", params![id])?;
@@ -507,30 +645,30 @@ impl Db {
     }
 
     pub fn unmark_missing(&self, id: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("UPDATE media SET missing = 0 WHERE id = ?1", params![id])?;
         Ok(())
     }
 
     pub fn set_thumb_ready(&self, id: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("UPDATE media SET thumb_ready = 1 WHERE id = ?1", params![id])?;
         Ok(())
     }
 
     /// Marks a video for thumbnail regeneration after its content changed.
     pub fn reset_thumb(&self, id: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("UPDATE media SET thumb_ready = 0 WHERE id = ?1", params![id])?;
         Ok(())
     }
 
     /// Entries that still need a codec probe (new or changed files).
     pub fn pending_probes(&self, library_id: &str) -> Result<Vec<(i64, String)>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st = c.prepare(
             "SELECT id, rel_path FROM media
-             WHERE library_id = ?1 AND missing = 0 AND probe_done = 0
+             WHERE library_id = ?1 AND missing = 0 AND probe_done = 0 AND probe_failed = 0
              ORDER BY id",
         )?;
         let rows = st
@@ -541,17 +679,35 @@ impl Db {
 
     /// Stores the probe result; empty codecs mean probing failed or the file has no such stream.
     pub fn set_probe(&self, id: i64, vcodec: &str, acodec: &str, width: i64, height: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
-            "UPDATE media SET vcodec = ?2, acodec = ?3, width = ?4, height = ?5, probe_done = 1 WHERE id = ?1",
+            "UPDATE media SET vcodec = ?2, acodec = ?3, width = ?4, height = ?5, probe_done = 1, \
+             probe_failed = 0 WHERE id = ?1",
             params![id, vcodec, acodec, width, height],
         )?;
         Ok(())
     }
 
+    /// Marks a row whose probe failed permanently, so later scans skip it instead of retrying
+    /// (and re-failing) on every pass. Cleared by a manual "重新扫描" or a successful probe.
+    pub fn set_probe_failed(&self, id: i64, failed: bool) -> Result<()> {
+        let c = self.acquire();
+        c.execute(
+            "UPDATE media SET probe_failed = ?2, probe_done = 1 WHERE id = ?1",
+            params![id, failed as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Re-arms probe failures so the next scan retries them (manual scan only).
+    pub fn reset_probe_failures(&self) -> Result<usize> {
+        let c = self.acquire();
+        Ok(c.execute("UPDATE media SET probe_failed = 0, probe_done = 0 WHERE probe_failed = 1", [])?)
+    }
+
     /// Sets the index state (see STATUS_*).
     pub fn set_status(&self, id: i64, status: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute("UPDATE media SET status = ?2 WHERE id = ?1", params![id, status])?;
         Ok(())
     }
@@ -559,7 +715,7 @@ impl Db {
     /// Marks the cover as ready and publishes the entry in one statement, so a failure can never
     /// leave a row with `thumb_ready = 1` but still hidden (it would never be picked up again).
     pub fn mark_published(&self, id: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "UPDATE media SET thumb_ready = 1, status = ?2, transcode_failed = 0 WHERE id = ?1",
             params![id, STATUS_READY],
@@ -569,7 +725,7 @@ impl Db {
 
     /// (pending, failed) counts for the administration page.
     pub fn transcode_counts(&self) -> Result<(i64, i64)> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let pending: i64 = c.query_row(
             "SELECT COUNT(*) FROM media WHERE status = ?1 AND missing = 0 AND transcode_failed = 0",
             params![STATUS_PENDING],
@@ -584,7 +740,7 @@ impl Db {
     }
 
     pub fn set_transcode_failed(&self, id: i64, failed: bool) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "UPDATE media SET transcode_failed = ?2 WHERE id = ?1",
             params![id, failed as i64],
@@ -594,7 +750,7 @@ impl Db {
 
     /// Clears failure marks so a manual scan retries previously failed conversions.
     pub fn reset_transcode_failures(&self) -> Result<usize> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         Ok(c.execute(
             "UPDATE media SET transcode_failed = 0 WHERE status = ?1 AND transcode_failed = 1",
             params![STATUS_PENDING],
@@ -618,7 +774,7 @@ impl Db {
         width: i64,
         height: i64,
     ) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "UPDATE media SET rel_path = ?2, folder = ?3, file_name = ?4, size = ?5, mtime = ?6,
                     mtime_ms = 0, width = ?7, height = ?8, vcodec = 'h264', acodec = 'aac', probe_done = 1,
@@ -632,7 +788,7 @@ impl Db {
 
     /// Pending entries that are ready for the transcode stage (probed, previous attempt not failed).
     pub fn pending_transcode_rows(&self) -> Result<Vec<VideoRow>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st = c.prepare(
             "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height, status
              FROM media
@@ -647,7 +803,7 @@ impl Db {
 
     /// Entries that need a cover before publication, plus ready entries missing a cover.
     pub fn cover_candidates(&self) -> Result<Vec<VideoRow>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st = c.prepare(
             "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height, status
              FROM media
@@ -662,7 +818,7 @@ impl Db {
 
     /// Number of entries hidden and still waiting for the pipeline.
     pub fn pending_pipeline_count(&self) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let count = c.query_row(
             "SELECT COUNT(*) FROM media WHERE status = ?1 AND missing = 0",
             params![STATUS_PENDING],
@@ -674,7 +830,7 @@ impl Db {
     /// Number of entries still waiting for a cover. A plain COUNT so the admin progress poller
     /// does not materialise (and parse the subs JSON of) every pending row just to measure length.
     pub fn cover_candidate_count(&self) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let count = c.query_row(
             "SELECT COUNT(*) FROM media
              WHERE missing = 0 AND thumb_ready = 0 AND probe_done = 1 AND status IN (0, 1)",
@@ -685,7 +841,7 @@ impl Db {
     }
 
     pub fn get_media(&self, id: i64) -> Result<Option<VideoRow>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let row = c
             .query_row(
                 "SELECT id, library_id, rel_path, folder, file_name, size, mtime, has_ass, thumb_ready, subs, vcodec, acodec, width, height, status
@@ -770,7 +926,7 @@ impl Db {
         vals.push((seed as i64).into());
         vals.push((limit as i64).into());
         vals.push((offset as i64).into());
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st = c.prepare(&sql)?;
         let rows = st
             .query_map(params_from_iter(vals.iter()), map_video)?
@@ -808,7 +964,7 @@ impl Db {
             }
         }
         cond.push(')');
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         // A single scan: COUNT(*) OVER() yields the total alongside the page instead of a second
         // full-table COUNT pass. The LIKE '%needle%' predicate cannot use an index anyway.
         let sql = format!(
@@ -849,7 +1005,7 @@ impl Db {
              WHERE missing = 0 AND status = 0 AND library_id IN ({lib_ph})
              GROUP BY library_id, folder"
         );
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let mut st = c.prepare(&sql)?;
         let args: Vec<&dyn rusqlite::ToSql> = library_ids.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
         let rows = st
@@ -863,7 +1019,7 @@ impl Db {
         if library_ids.is_empty() {
             return Ok(0);
         }
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
             "SELECT COUNT(*) FROM views v JOIN media m ON m.id = v.media_id
@@ -879,7 +1035,7 @@ impl Db {
     }
 
     pub fn toggle_like(&self, user_id: i64, media_id: i64) -> Result<bool> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let existing: Option<i64> = c
             .query_row("SELECT 1 FROM likes WHERE user_id = ?1 AND media_id = ?2", params![user_id, media_id], |r| r.get(0))
             .optional()?;
@@ -896,7 +1052,7 @@ impl Db {
     }
 
     pub fn record_view(&self, user_id: i64, media_id: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "INSERT INTO views (user_id, media_id, last_seen) VALUES (?1, ?2, ?3)
              ON CONFLICT(user_id, media_id) DO UPDATE SET last_seen = excluded.last_seen",
@@ -907,7 +1063,7 @@ impl Db {
 
     // ---------- Resume positions ----------
     pub fn set_progress(&self, user_id: i64, media_id: i64, position: f64, duration: f64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "INSERT INTO progress (user_id, media_id, position, duration, updated_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(user_id, media_id) DO UPDATE SET
@@ -921,7 +1077,7 @@ impl Db {
 
     /// Remove a resume position (restart from beginning, finished, or account change).
     pub fn delete_progress(&self, user_id: i64, media_id: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "DELETE FROM progress WHERE user_id = ?1 AND media_id = ?2",
             params![user_id, media_id],
@@ -935,7 +1091,7 @@ impl Db {
         if ids.is_empty() {
             return Ok(out);
         }
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let ph = placeholders(ids.len());
         let sql = format!(
             "SELECT media_id, position, duration FROM progress WHERE user_id = ?1 AND media_id IN ({ph})"
@@ -961,7 +1117,7 @@ impl Db {
         if library_ids.is_empty() {
             return Ok(vec![]);
         }
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
             "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height, m.status
@@ -988,7 +1144,7 @@ impl Db {
         if library_ids.is_empty() {
             return Ok(0);
         }
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
             "SELECT COUNT(*) FROM likes l JOIN media m ON m.id = l.media_id
@@ -1013,7 +1169,7 @@ impl Db {
         if library_ids.is_empty() {
             return Ok(vec![]);
         }
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let placeholders = placeholders(library_ids.len());
         let sql = format!(
             "SELECT m.id, m.library_id, m.rel_path, m.folder, m.file_name, m.size, m.mtime, m.has_ass, m.thumb_ready, m.subs, m.vcodec, m.acodec, m.width, m.height, m.status, v.last_seen
@@ -1046,7 +1202,7 @@ impl Db {
         if ids.is_empty() {
             return Ok(0);
         }
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let placeholders = vec!["?"; ids.len()].join(",");
         let sql = format!("DELETE FROM likes WHERE user_id = ?1 AND media_id IN ({placeholders})");
         let mut args: Vec<&dyn rusqlite::ToSql> = vec![&user_id];
@@ -1060,7 +1216,7 @@ impl Db {
         if ids.is_empty() {
             return Ok(0);
         }
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let placeholders = vec!["?"; ids.len()].join(",");
         let sql = format!("DELETE FROM views WHERE user_id = ?1 AND media_id IN ({placeholders})");
         let mut args: Vec<&dyn rusqlite::ToSql> = vec![&user_id];
@@ -1072,7 +1228,7 @@ impl Db {
 
     // ---------- Settings and user preferences ----------
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let row = c
             .query_row("SELECT value FROM settings WHERE key = ?1", params![key], |r| r.get(0))
             .optional()?;
@@ -1080,7 +1236,7 @@ impl Db {
     }
 
     pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "INSERT INTO settings (key, value) VALUES (?1, ?2)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1090,7 +1246,7 @@ impl Db {
     }
 
     pub fn get_user_prefs(&self, user_id: i64) -> Result<Option<String>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let row = c
             .query_row("SELECT prefs FROM user_prefs WHERE user_id = ?1", params![user_id], |r| r.get(0))
             .optional()?;
@@ -1098,7 +1254,7 @@ impl Db {
     }
 
     pub fn set_user_prefs(&self, user_id: i64, prefs: &str) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "INSERT INTO user_prefs (user_id, prefs, updated_at) VALUES (?1, ?2, ?3)
              ON CONFLICT(user_id) DO UPDATE SET prefs = excluded.prefs, updated_at = excluded.updated_at",
@@ -1109,7 +1265,7 @@ impl Db {
 
     // ---------- Scan records ----------
     pub fn start_scan(&self, library_id: &str) -> Result<i64> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "INSERT INTO scan_runs (library_id, started_at) VALUES (?1, ?2)",
             params![library_id, now()],
@@ -1118,7 +1274,7 @@ impl Db {
     }
 
     pub fn finish_scan(&self, run: i64, added: i64, updated: i64, removed: i64, errors: i64) -> Result<()> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         c.execute(
             "UPDATE scan_runs SET ended_at = ?1, added = ?2, updated = ?3, removed = ?4, errors = ?5 WHERE id = ?6",
             params![now(), added, updated, removed, errors, run],
@@ -1127,7 +1283,7 @@ impl Db {
     }
 
     pub fn last_scan(&self, library_id: &str) -> Result<Option<LastScan>> {
-        let c = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let c = self.acquire();
         let row = c
             .query_row(
                 "SELECT ended_at, added, updated, removed FROM scan_runs WHERE library_id = ?1 ORDER BY id DESC LIMIT 1",
@@ -1328,4 +1484,36 @@ mod tests {
         assert!(!m.contains_key(&ids[0]));
         cleanup(&p);
     }
+
+    #[test]
+    fn probe_failures_leave_the_queue_and_can_be_reset() {
+        let (db, p) = temp_db("probefail");
+        let id = db.upsert_media("lib", "a.mp4", "", "a.mp4", 10, 100, 0, false, "").unwrap();
+        assert_eq!(db.pending_probes("lib").unwrap().len(), 1);
+        db.set_probe_failed(id, true).unwrap();
+        assert!(db.pending_probes("lib").unwrap().is_empty(), "failed probe must not be retried");
+        let (probe, transcode, missing, pending) = db.problem_counts().unwrap();
+        assert_eq!((probe, transcode, missing, pending), (1, 0, 0, 1));
+        assert_eq!(db.problem_rows("probe", 10, 0).unwrap().len(), 1);
+        assert_eq!(db.reset_probe_failures().unwrap(), 1);
+        assert_eq!(db.pending_probes("lib").unwrap().len(), 1);
+        assert_eq!(db.problem_counts().unwrap().0, 0);
+        cleanup(&p);
+    }
+
+    #[test]
+    fn retired_rows_are_not_resurrected_by_a_later_change() {
+        let (db, p) = temp_db("retired");
+        let id = db.upsert_media("lib", "a.mkv", "", "a.mkv", 10, 100, 0, false, "").unwrap();
+        db.set_probe(id, "hevc", "aac", 1920, 1080).unwrap();
+        db.set_status(id, STATUS_RETIRED).unwrap();
+        let again = db.upsert_media("lib", "a.mkv", "", "a.mkv", 11, 200, 0, false, "").unwrap();
+        assert_eq!(id, again);
+        let rows = db.media_index("lib").unwrap();
+        let row = rows.iter().find(|r| r.0 == id).unwrap();
+        assert_eq!(row.7, STATUS_RETIRED, "retired entries stay hidden even when the original changes");
+        assert_eq!(row.4, 0, "the row is still present, not missing");
+        cleanup(&p);
+    }
+
 }

@@ -84,6 +84,7 @@ fn scan_library(
     }
 
     // (id, size, mtime, missing, has_ass, subs, status)
+    /// (id, size, mtime, mtime_ms, missing, has_ass, subs, status)
     type Known = (i64, i64, i64, i64, i64, bool, String, i64);
     let known: HashMap<String, Known> = match db.media_index(&lib.id) {
         Ok(rows) => rows
@@ -216,6 +217,8 @@ fn scan_library(
                             }
                         }
                     } else if same_meta && subs_changed {
+                        // Upserting refreshes missing = 0, so a file that came back with new
+                        // sidecar tracks is no longer marked as gone.
                         if let Err(e) = db.upsert_media(
                             &lib.id, &rel_s, &folder, &file_name, size, mtime, mtime_ms, has_ass,
                             &subs_json,
@@ -358,7 +361,9 @@ fn probe_library(st: &Arc<AppState>, lib: &Library, ps: &Arc<PipelineState>) -> 
                 None => false,
             };
             if !ok {
-                let _ = db.set_probe(id, "", "", 0, 0);
+                // Record the failure permanently (value = 1) so the row leaves the probe queue;
+                // otherwise every scan would retry the same broken file forever.
+                let _ = db.set_probe_failed(id, true);
                 *failures.lock().unwrap() += 1;
                 logs.warn(format!("无法探测编码：{}", path.display()));
                 tracing::warn!("无法探测编码: {}", path.display());

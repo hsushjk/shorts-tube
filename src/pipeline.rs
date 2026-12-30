@@ -209,6 +209,7 @@ fn run_inner(st: &Arc<AppState>, ps: &Arc<PipelineState>) -> Result<(), String> 
     // Every manual run retries previous failures; automatic runs keep failure markers.
     if !ps.snapshot().auto {
         let _ = st.db.reset_transcode_failures();
+        let _ = st.db.reset_probe_failures();
         if let Ok(rd) = std::fs::read_dir(st.data_dir.join("thumbs")) {
             for entry in rd.flatten() {
                 if entry.file_name().to_string_lossy().ends_with(".jpg.failed") {

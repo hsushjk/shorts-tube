@@ -65,10 +65,16 @@ pub(super) async fn api_feed(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQ
     }
     // Folder scope: an empty string means no filtering (all).
     let folder = q.folder.as_deref().filter(|f| !f.is_empty());
-    let result = match cursor {
-        Some(after) => st.db.feed_page_after(&allowed, folder, seed, limit, after),
-        None => st.db.feed_page(&allowed, folder, seed, limit, offset),
-    };
+    // SQLite is blocking: run the query on the blocking pool so a slow deep page cannot stall
+    // every other request on the async worker.
+    let db = st.db.clone();
+    let scope = folder.map(|f| f.to_string());
+    let result = tokio::task::spawn_blocking(move || match cursor {
+        Some(after) => db.feed_page_after(&allowed, scope.as_deref(), seed, limit, after),
+        None => db.feed_page(&allowed, scope.as_deref(), seed, limit, offset),
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::anyhow!("查询任务失败：{e}")));
     match result {
         Ok(rows) => {
             let full = rows.len() == limit;
@@ -112,7 +118,13 @@ pub(super) async fn api_search(State(st): State<Arc<AppState>>, h: HeaderMap, Ap
     if offset > MAX_OFFSET {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
     }
-    match st.db.search_page(&allowed, &name_hit_libs, &needle, limit, offset) {
+    let db = st.db.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        db.search_page(&allowed, &name_hit_libs, &needle, limit, offset)
+    })
+    .await
+    .unwrap_or_else(|e| Err(anyhow::anyhow!("查询任务失败：{e}")));
+    match result {
         Ok((rows, total)) => {
             let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
             fill_progress(&st, user.as_ref(), &mut page);
