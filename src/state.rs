@@ -2,7 +2,8 @@
 
 use crate::config::{Config, Library};
 use crate::db::{Db, User};
-use crate::scan::ScanState;
+use crate::logs::{ActivityLog, PipelineLogs};
+use crate::pipeline::PipelineState;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
@@ -11,19 +12,23 @@ pub struct AppState {
     pub cfg: Arc<RwLock<Arc<Config>>>,
     pub cfg_path: PathBuf,
     pub db: Db,
-    pub scan: Arc<ScanState>,
+    /// Mandatory pre-processing pipeline (scan -> probe -> transcode -> cover -> publish).
+    pub pipeline: Arc<PipelineState>,
+    /// In-memory pipeline log (ring buffer, never written to disk).
+    pub logs: Arc<PipelineLogs>,
+    /// In-memory activity feed (logins, playback, admin actions; never written to disk).
+    pub activity: Arc<ActivityLog>,
     pub data_dir: PathBuf,
     pub web_dir: PathBuf,
-    /// Online heartbeats: signed-in user -> last heartbeat (Unix seconds). In-memory only.
+    /// Online heartbeats: presence key -> last heartbeat (Unix seconds). In-memory only.
     pub presence: Mutex<HashMap<String, i64>>,
     /// Login/registration rate limits: key -> attempt timestamps in the current window. In-memory only.
     pub rate: Mutex<HashMap<String, Vec<i64>>>,
-    /// PID of the conversion process currently running, used to stop it when the library changes.
-    pub transcode_child: Mutex<Option<u32>>,
-    /// Suspends the background conversion worker while a scan or library change is in progress.
-    pub transcode_paused: std::sync::atomic::AtomicBool,
     /// Thumbnails being extracted on demand: media ids (prevents duplicate ffmpeg work).
     pub thumb_inflight: Mutex<HashSet<i64>>,
+    /// Global cap on concurrent on-demand cover extraction: a feed page can otherwise start one
+    /// ffmpeg per tile (24+) at once, which hammers a spinning disk.
+    pub thumb_gate: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {

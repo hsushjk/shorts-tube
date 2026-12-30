@@ -73,7 +73,7 @@ function buildCard(v, index) {
 
   const vid = document.createElement("video");
   vid.setAttribute("playsinline", "");
-  vid.loop = true;
+  vid.loop = !!p.loop;
   vid.preload = "none";
   vid.muted = !isSoundOn();
   vid.playbackRate = p.rate;
@@ -113,19 +113,29 @@ function buildCard(v, index) {
   // The subtitles button appears only for multiple tracks or non-ASS (SRT/VTT) subtitles;
   // a single ASS track is controlled by the danmaku toggle.
   const showTrack = hasSubs && (v.subs.length > 1 || v.subs.some((t) => t.kind !== "ass"));
+  // Row layout like the reference: button name on the left, icon on the right.
+  const capItem = (act, label, iconHtml, extraClass = "") =>
+    `<button class="cap-btn${extraClass}" data-act="${act}" aria-label="${label}"><span class="cap-label">${label}</span>${iconHtml}</button>`;
   capsule.innerHTML = `
-    <button class="cap-btn" data-act="download" aria-label="下载">${svg(ICON.down)}</button>
-    <button class="cap-btn" data-act="like" aria-label="收藏">${svg(ICON.heart)}</button>
-    <button class="cap-btn" data-act="dm" aria-label="弹幕">${svg(ICON.dm)}</button>
-    ${showTrack ? `<button class="cap-btn" data-act="track" aria-label="字幕">${svg(ICON.sub)}</button>` : ""}
-    <button class="cap-btn rate" data-act="rate" aria-label="倍速">x1</button>
-    <button class="cap-btn" data-act="mute" aria-label="静音">${svg(ICON.sound)}</button>`;
+    ${capItem("download", "下载", svg(ICON.down))}
+    ${capItem("like", "收藏", svg(ICON.heart))}
+    ${capItem("dm", "弹幕", svg(ICON.dm))}
+    ${showTrack ? capItem("track", "字幕", svg(ICON.sub)) : ""}
+    ${capItem("rate", "倍速", `<span class="cap-rate-val">x1</span>`, " rate")}
+    ${capItem("mute", "声音", `<span class="cap-ico">${svg(ICON.sound)}</span>`)}`;
   card.appendChild(capsule);
 
   const prog = document.createElement("div");
   prog.className = "prog";
   prog.innerHTML = `<div class="prog-time">00:00 / 00:00</div><div class="prog-track"><i></i></div>`;
   card.appendChild(prog);
+
+  const fsBtn = document.createElement("button");
+  fsBtn.className = "card-fs";
+  fsBtn.type = "button";
+  fsBtn.hidden = true;
+  fsBtn.innerHTML = `${svg(ICON.expand)}<span>全屏观看</span>`;
+  card.appendChild(fsBtn);
 
   const dbg = document.createElement("div");
   dbg.className = "dbg";
@@ -140,6 +150,13 @@ function buildCard(v, index) {
 function wireCard(card, vid, v) {
   vid.addEventListener("play", () => syncPlayState(card));
   vid.addEventListener("pause", () => syncPlayState(card));
+  vid.addEventListener("ended", () => {
+    if (state.landscapeFsCard === card) return; // landscape fullscreen never advances to the next video
+    if (STPrefs.get().loop) return;
+    // Loop is off: advance to the next video when this one finishes.
+    const idx = Number(card.dataset.index);
+    if (idx === state.activeIndex) scrollBy(1);
+  });
   const fab = card.querySelector(".fab");
   const capsule = card.querySelector(".capsule");
   const prog = card.querySelector(".prog");
@@ -212,7 +229,7 @@ function wireCard(card, vid, v) {
         applyTracks(card, vid, v);
         syncCapsules();
         let msg;
-        if (next === "") msg = "字幕：自动";
+        if (next === "") msg = "字幕：自动（按文件最大）";
         else if (next === "-1") msg = "关闭字幕";
         else msg = "字幕：" + (subs[Number(next)].label || subs[Number(next)].kind);
         toast(msg);
@@ -226,9 +243,16 @@ function wireCard(card, vid, v) {
     });
   });
 
+  const fsBtn = card.querySelector(".card-fs");
+  if (fsBtn) fsBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    enterLandscapeFullscreen(card, vid);
+  });
+
   // Long press for 2x speed / tap to pause
   let pressTimer = null;
   let longPressed = false;
+  let downX = 0, downY = 0, moved = false;
   const isControl = (t) => t && t.closest && t.closest("button,a,.capsule,.fab,.prog");
   const startFast = () => {
     card.classList.add("fast");
@@ -244,6 +268,9 @@ function wireCard(card, vid, v) {
   card.addEventListener("pointerdown", (e) => {
     if (e.button !== 0 || isControl(e.target)) return;
     longPressed = false;
+    downX = e.clientX;
+    downY = e.clientY;
+    moved = false;
     clearTimeout(pressTimer);
     pressTimer = setTimeout(() => {
       longPressed = true;
@@ -251,9 +278,19 @@ function wireCard(card, vid, v) {
       startFast();
     }, 300);
   });
+  // A vertical swipe is a feed gesture: once the pointer travels, the release must not toggle
+  // playback. Browsers also send pointercancel for pan-y scrolling, which used to count as a tap.
+  card.addEventListener("pointermove", (e) => {
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
+  }, { passive: true });
 
-  const endPress = (e) => {
+  const endPress = (e, cancelled = false) => {
     clearTimeout(pressTimer);
+    if (cancelled || moved) {
+      longPressed = false;
+      endFast();
+      return;
+    }
     if (e && typeof e.button === "number" && e.button !== 0) { longPressed = false; endFast(); return; }
     if (longPressed) {
       longPressed = false;
@@ -265,8 +302,8 @@ function wireCard(card, vid, v) {
     if (vid.paused) playWithFallback(vid); else vid.pause();
     syncPlayState(card);
   };
-  card.addEventListener("pointerup", endPress);
-  card.addEventListener("pointercancel", endPress);
+  card.addEventListener("pointerup", (e) => endPress(e, false));
+  card.addEventListener("pointercancel", (e) => endPress(e, true));
   card.addEventListener("pointerleave", () => {
     clearTimeout(pressTimer);
     if (longPressed) {
@@ -332,7 +369,7 @@ function wireCard(card, vid, v) {
     applyResume(card, vid, v);
     updateTimeText();
     card.classList.toggle("landscape", vid.videoWidth > vid.videoHeight * 1.05);
-    placePauseIcon(card);
+    updateLandscapeLayout(card);
     updateDebug(card, vid, v);
   };
   vid.addEventListener("loadedmetadata", onMeta);
@@ -349,7 +386,7 @@ function setStatus(card, text) {
 }
 
 const pauseRO = typeof ResizeObserver !== "undefined"
-  ? new ResizeObserver((entries) => { for (const e of entries) placePauseIcon(e.target); })
+  ? new ResizeObserver((entries) => { for (const e of entries) { placePauseIcon(e.target); if (typeof updateLandscapeLayout === "function") updateLandscapeLayout(e.target); } })
   : null;
 
 function videoContentRect(card) {
@@ -400,6 +437,25 @@ function attachSource(card) {
   if (!v) return;
   if (!vid.dataset.loaded) {
     vid.dataset.loaded = "1";
+    setStatus(card, "加载中…");
+    // A 404 / unsupported codec / dropped connection used to leave a black card forever because
+    // dataset.loaded stayed set and nothing ever retried. Reset the flag and offer a retry.
+    vid.addEventListener("error", () => {
+      vid.dataset.loaded = "";
+      setStatus(card, "视频加载失败");
+      const st = card.querySelector(".card-status");
+      if (!st) return;
+      st.dataset.retry = "1";
+      st.onclick = (ev) => {
+        ev.stopPropagation();
+        st.onclick = null;
+        st.dataset.retry = "";
+        vid.removeAttribute("src");
+        vid.load();
+        attachSource(card);
+        if (idx === state.activeIndex) playWithFallback(vid);
+      };
+    });
     vid.src = `/api/video/${v.id}`;
   }
   applyTracks(card, vid, v);
@@ -411,7 +467,7 @@ function applyTracks(card, vid, v) {
   const subs = v.subs || [];
   const sel = card.dataset.trackSel || "";
   const on = !!STPrefs.get().danmaku;
-  const key = sel + "|" + (on ? 1 : 0) + "|" + subs.length + "|" + (v.has_ass ? 1 : 0);
+  const key = sel + "|" + (on ? 1 : 0) + "|" + subs.map((t) => t.size || 0).join(",") + "|" + (v.has_ass ? 1 : 0);
   if (card.dataset.trackKey === key) return;
   card.dataset.trackKey = key;
   if (typeof clearDmCard === "function") clearDmCard(card);
@@ -423,8 +479,25 @@ function applyTracks(card, vid, v) {
     return;
   }
   if (sel === "") {
-    // Auto: all ASS danmaku tracks follow the danmaku toggle.
-    if (on) subs.forEach((t, i) => { if (t.kind === "ass") attachDanmaku(card, vid, v.id, i); });
+    // Auto: every ASS track is danmaku and may be layered (one ASS per language / one per effect
+    // layer), so keep attaching all of them exactly like before. Only when the video has no ASS
+    // at all do we fall back to a native SRT/VTT sidecar, richest first.
+    const assTracks = subs.map((t, i) => ({ t, i })).filter(({ t }) => t.kind === "ass");
+    if (assTracks.length) {
+      if (on) assTracks.forEach(({ i }) => attachDanmaku(card, vid, v.id, i));
+      return;
+    }
+    const natives = subs
+      .map((t, i) => ({ t, i }))
+      .sort((a, b) => (b.t.size || 0) - (a.t.size || 0));
+    let k = 0;
+    const tryNext = () => {
+      const cur = natives[k++];
+      if (!cur) return;
+      if (card.dataset.trackKey !== key) return; // superseded by a newer applyTracks call
+      attachNativeSub(card, vid, v, cur.i, cur.t, tryNext);
+    };
+    tryNext();
     return;
   }
   const idx = Number(sel);
@@ -433,15 +506,21 @@ function applyTracks(card, vid, v) {
   if (t.kind === "ass") {
     if (on) attachDanmaku(card, vid, v.id, idx);
   } else {
-    const el = document.createElement("track");
-    el.kind = "subtitles";
-    el.label = t.label || t.kind;
-    el.srclang = t.label || "und";
-    el.src = `/api/sub/${v.id}/${idx}`;
-    el.default = true;
-    vid.appendChild(el);
-    try { el.track.mode = "showing"; } catch { /* ignore */ }
+    attachNativeSub(card, vid, v, idx, t, null);
   }
+}
+
+/* Adds one SRT/VTT track as a native <track>; `onFail` is called if the file cannot load. */
+function attachNativeSub(card, vid, v, idx, t, onFail) {
+  const el = document.createElement("track");
+  el.kind = "subtitles";
+  el.label = t.label || t.kind;
+  el.srclang = t.label || "und";
+  el.src = `/api/sub/${v.id}/${idx}`;
+  el.default = true;
+  if (onFail) el.addEventListener("error", () => { el.remove(); onFail(); }, { once: true });
+  vid.appendChild(el);
+  try { el.track.mode = "showing"; } catch { /* ignore */ }
 }
 
 function refreshTracksAll() {
@@ -530,8 +609,12 @@ function applyResume(card, vid, v) {
 }
 
 function setActive(index) {
-  if (index === state.activeIndex) return;
   const cards = $("feedInner").children;
+  // Check the card BEFORE writing activeIndex: during a feed reset the scroll handler can fire
+  // while the DOM is empty, and claiming an index without a card left the first video black.
+  const card = cards[index];
+  if (!card) return;
+  if (index === state.activeIndex) return;
   if (state.activeIndex >= 0 && cards[state.activeIndex]) {
     const prevCard = cards[state.activeIndex];
     const prevVideo = prevCard.querySelector("video");
@@ -542,8 +625,6 @@ function setActive(index) {
     syncPlayState(prevCard);
   }
   state.activeIndex = index;
-  const card = cards[index];
-  if (!card) return;
   attachSource(card);
   const vid = card.querySelector("video");
   playWithFallback(vid);
@@ -564,8 +645,16 @@ function resumeActive() {
 }
 
 function ensurePlaying() {
-  if (state.activeIndex < 0 && state.videos.length > 0) setActive(0);
-  else resumeActive();
+  if (state.activeIndex < 0 && state.videos.length > 0) {
+    setActive(0);
+    return;
+  }
+  // The active card may exist without a source (e.g. a late scroll event won the race against
+  // appendVideos): give it one instead of only resuming an empty <video>.
+  const card = $("feedInner").children[state.activeIndex];
+  const activeVid = card && card.querySelector("video");
+  if (activeVid && !activeVid.dataset.loaded) attachSource(card);
+  resumeActive();
 }
 
 function pauseAll() {
@@ -646,6 +735,12 @@ function applyRate() {
   document.querySelectorAll(".card video").forEach((v) => { v.playbackRate = rate; });
 }
 
+/* Whether the active video loops; when off, finishing a video scrolls to the next one. */
+function applyLoop() {
+  const loop = !!STPrefs.get().loop;
+  document.querySelectorAll(".card video").forEach((v) => { v.loop = loop; });
+}
+
 function syncCapsules() {
   const p = STPrefs.get();
   document.querySelectorAll(".card").forEach((card) => {
@@ -657,11 +752,16 @@ function syncCapsules() {
     const mute = card.querySelector('.cap-btn[data-act="mute"]');
     if (mute) {
       const on = isSoundOn();
-      mute.innerHTML = svg(on ? ICON.sound : ICON.mute);
+      const iconHost = mute.querySelector(".cap-ico");
+      if (iconHost) iconHost.innerHTML = svg(on ? ICON.sound : ICON.mute);
       mute.classList.toggle("on", !on);
     }
     const rate = card.querySelector('.cap-btn[data-act="rate"]');
-    if (rate) rate.textContent = "x" + (Number.isInteger(p.rate) ? p.rate : p.rate.toFixed(1));
+    if (rate) {
+      const val = rate.querySelector(".cap-rate-val");
+      const txt = "x" + (Number.isInteger(p.rate) ? p.rate : p.rate.toFixed(1));
+      if (val) val.textContent = txt;
+    }
     const tr = card.querySelector('.cap-btn[data-act="track"]');
     if (tr) {
       const sel = card.dataset.trackSel || "";
@@ -669,6 +769,125 @@ function syncCapsules() {
     }
   });
 }
+
+/* Immersive mode is plain fullscreen (like F11): no interface chrome is hidden. */
+function applyImmersiveExtra() { /* fullscreen needs a user gesture; nothing to restore on load */ }
+
+async function applyImmersive(on) {
+  if (on) {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        await document.documentElement.requestFullscreen({ navigationUI: "hide" });
+      }
+    } catch (e) { /* fullscreen may be blocked without a gesture */ }
+  } else {
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) await document.exitFullscreen();
+    } catch (e) { /* ignore */ }
+  }
+}
+
+/* Landscape videos in portrait orientation: lift by an eighth of their rendered height on top of
+   the base 42% offset, and show a 全屏观看 button under the picture.
+   Landscape devices keep the original layout. */
+function portraitDevice() {
+  return window.innerHeight >= window.innerWidth;
+}
+
+function updateLandscapeLayout(card) {
+  const vid = card && card.querySelector("video");
+  const fsBtn = card && card.querySelector(".card-fs");
+  if (!vid) return;
+  const landscapeVideo = card.classList.contains("landscape");
+  if (!landscapeVideo || !portraitDevice()) {
+    vid.style.objectPosition = "";
+    if (fsBtn) fsBtn.hidden = true;
+    placePauseIcon(card);
+    return;
+  }
+  const cw = card.clientWidth, ch = card.clientHeight;
+  const vw = vid.videoWidth, vh = vid.videoHeight;
+  if (!cw || !ch || !vw || !vh) return;
+  const scale = Math.min(cw / vw, ch / vh);
+  const h = vh * scale;
+  const gap = Math.max(0, ch - h);
+  // Base object-position is 50% 42%; lift an extra eighth of the picture height (gentler than before).
+  const top = Math.max(0, gap * 0.42 - h / 8);
+  vid.style.objectPosition = `50% ${Math.round(top)}px`;
+  if (fsBtn) {
+    fsBtn.hidden = false;
+    fsBtn.style.top = Math.round(Math.min(ch - 46, top + h + 14)) + "px";
+  }
+  placePauseIcon(card);
+}
+
+function refreshLandscapeLayouts() {
+  document.querySelectorAll(".card").forEach((c) => {
+    if (typeof updateLandscapeLayout === "function") updateLandscapeLayout(c);
+  });
+}
+
+/* Fullscreen landscape playback of one video. Keeps looping so it never scrolls to the next
+   (possibly portrait) video. */
+/* Clears the landscape-fullscreen lock. Every entry path (browser refusal, iOS native player
+   dismissal, WebView without the API) must reach this, or scrolling and keyboard paging stay
+   dead for the rest of the session. */
+function resetLandscapeFs() {
+  if (!state.landscapeFsCard) return;
+  state.landscapeFsCard = null;
+  try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* ignore */ }
+  applyLoop();
+  refreshLandscapeLayouts();
+}
+
+function enterLandscapeFullscreen(card, vid) {
+  if (!card || !vid) return;
+  state.landscapeFsCard = card;
+  vid.loop = true;
+  const target = card.requestFullscreen ? card : vid;
+  if (target.requestFullscreen) {
+    try {
+      const p = target.requestFullscreen({ navigationUI: "hide" });
+      if (p && p.then) p.then(() => playWithFallback(vid)).catch(() => resetLandscapeFs());
+    } catch (e) {
+      resetLandscapeFs();
+      return;
+    }
+  } else if (typeof vid.webkitEnterFullscreen === "function") {
+    // iOS plays the native player instead of fullscreening the page: no fullscreenchange fires,
+    // the native end event is the only signal that the lock must be released.
+    vid.addEventListener("webkitendfullscreen", () => resetLandscapeFs(), { once: true });
+    try { vid.webkitEnterFullscreen(); } catch (e) { resetLandscapeFs(); return; }
+  } else {
+    resetLandscapeFs();
+    return;
+  }
+  try {
+    if (screen.orientation && screen.orientation.lock) {
+      const p = screen.orientation.lock("landscape");
+      if (p && p.catch) p.catch(() => {});
+    }
+  } catch (e) { /* orientation lock may be unavailable */ }
+  playWithFallback(vid);
+}
+
+window.addEventListener("resize", refreshLandscapeLayouts);
+window.addEventListener("orientationchange", () => setTimeout(refreshLandscapeLayouts, 120));
+
+document.addEventListener("fullscreenchange", () => {
+  const fe = document.fullscreenElement;
+  if (state.landscapeFsCard) {
+    const card = state.landscapeFsCard;
+    const target = card.requestFullscreen ? card : card.querySelector("video");
+    if (fe !== target && fe !== card) resetLandscapeFs();
+  }
+  if (!fe) {
+    if (STPrefs.get().immersive) {
+      STPrefs.set({ immersive: false });
+      if (typeof renderSide === "function" && state.sideOpen) renderSide();
+    }
+  }
+});
 
 /* ---------------- Debug overlay ---------------- */
 const probeCache = new Map();

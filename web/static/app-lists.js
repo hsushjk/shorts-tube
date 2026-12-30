@@ -63,7 +63,11 @@ function openSearch() {
   setTimeout(() => input.focus(), 30);
 }
 
+// Monotonic token: a slow response for an older query must not overwrite a newer one.
+let searchSeq = 0;
+
 async function doSearch(page = 1) {
+  const seq = ++searchSeq;
   const q = $("searchInput").value.trim();
   const body = $("searchBody");
   const pager = $("searchPager");
@@ -83,12 +87,14 @@ async function doSearch(page = 1) {
   try {
     const offset = (page - 1) * PAGE_SIZE;
     const d = await api(`/api/search?q=${encodeURIComponent(q)}&limit=${PAGE_SIZE}&offset=${offset}`);
+    if (seq !== searchSeq) return;
     const videos = d.videos || [];
     state.search.total = d.total || 0;
     state.search.videos = videos;
     renderResCards(body, videos, `没有找到「${q}」相关的视频。`);
     renderPager(pager, page, state.search.total, (p) => doSearch(p));
   } catch (e) {
+    if (seq !== searchSeq) return;
     body.innerHTML = `<div class="empty-hint">${escapeHtml(e.message || "搜索失败")}</div>`;
     pager.hidden = true;
   }
@@ -290,19 +296,29 @@ async function playSingle(v) {
   state.seed = 0;
   state.feedCursor = null;
   state.loading = false;
+  state.feedStale = false; // the feed is built below; switchView must not reset it a second time
   state.feedToken++; // Discard the in-flight request
   $("feedInner").innerHTML = "";
   if (pauseRO) pauseRO.disconnect();
   if (typeof dmCards !== "undefined") dmCards.clear();
-  $("feedScroll").scrollTop = 0;
   switchView("feed");
+  // Reset the scroll only AFTER the feed view is visible. While it is display:none this is a
+  // no-op, and the old offset would survive: the playlist starts at the clicked video, but the
+  // viewport stays on whatever card was at that offset before — you end up watching another clip.
+  $("feedScroll").scrollTop = 0;
   state.videos.forEach((x, i) => $("feedInner").appendChild(buildCard(x, i)));
   setActive(0);
+  $("feedScroll").scrollTop = 0;
   loadFeed(false).catch(() => {}); // Fetch the first page in the background (appendVideos deduplicates by id)
 }
 
 /* ---------------- View switching ---------------- */
 function switchView(view) {
+  if (state.view === "admin" && view !== "admin" && state.adminDirty) {
+    if (!confirm("有未保存的更改，确定离开管理页面吗？")) return;
+    state.adminDirty = false;
+    if (typeof updateAdminDirtyUI === "function") updateAdminDirtyUI();
+  }
   state.view = view;
   $("viewFeed").hidden = view !== "feed";
   $("viewSearch").hidden = view !== "search";
@@ -310,6 +326,10 @@ function switchView(view) {
   $("viewAdmin").hidden = view !== "admin";
   $("viewMaint").hidden = view !== "maint";
   document.querySelector(".topbar").hidden = view !== "feed";
+  if (view !== "admin") {
+    if (typeof stopScanPolling === "function") stopScanPolling();
+    if (typeof updateAdminSaveVisibility === "function") updateAdminSaveVisibility(false);
+  }
   if (view !== "feed") pauseAll();
   if (view === "maint") renderMaint();
   applyAnnouncement();

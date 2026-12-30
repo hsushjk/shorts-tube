@@ -15,6 +15,8 @@
     incognito: false,
     lang: "system",    // system | zh | en
     dmSize: "small",   // small | large
+    loop: true,        // loop the active video; off = go to the next one when it ends
+    immersive: false,  // fullscreen / hide browser chrome
   };
 
   const mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
@@ -44,7 +46,9 @@
       incognito: p.incognito === true,
       lang: lang,
       dmSize: p.dmSize === "large" ? "large" : "small",
-      v: 3,
+      loop: p.loop !== false,
+      immersive: p.immersive === true,
+      v: 4,
     };
   }
 
@@ -53,7 +57,11 @@
   function migrate(raw) {
     const next = Object.assign({}, raw || {});
     if (!raw || Number(raw.v) < 2) next.sound = true;
-    next.v = 3;
+    if (Number(raw.v) < 4) {
+      if (raw.loop === undefined) next.loop = true;
+      if (raw.immersive === undefined) next.immersive = false;
+    }
+    next.v = 4;
     return next;
   }
 
@@ -62,7 +70,7 @@
   })();
   let saved = hadCookie;
   const rawPrefs = readCookie();
-  const prefsNeedMigrate = rawPrefs.v !== 3;
+  const prefsNeedMigrate = rawPrefs.v !== 4;
   let prefs = normalize(migrate(rawPrefs));
 
   function writeCookie() {

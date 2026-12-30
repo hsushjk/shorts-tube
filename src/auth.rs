@@ -73,10 +73,10 @@ pub fn register(db: &Db, username: &str, password: &str) -> Result<(User, String
     if db.find_user_by_name(name)?.is_some() {
         return Err(anyhow::anyhow!("用户名已存在"));
     }
-    // The first registered account becomes the administrator.
-    let role = if db.user_count()? == 0 { "admin" } else { "user" };
+    // The first registered account becomes the administrator; the check runs in the
+    // same INSERT so two concurrent registrations cannot both become admin.
     let hash = hash_password(password)?;
-    let id = db.create_user(name, &hash, role)?;
+    let (id, _role) = db.create_user_auto_role(name, &hash)?;
     let user = db.find_user_by_id(id)?.ok_or_else(|| anyhow::anyhow!("创建用户失败"))?;
     let token = new_token();
     db.create_session(&token, user.id, SESSION_TTL_DAYS)?;

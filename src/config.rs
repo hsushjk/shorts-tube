@@ -2,7 +2,9 @@
 //! All values come from config.toml; branding changes do not require recompilation.
 
 use serde::{Deserialize, Serialize};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Config {
@@ -61,29 +63,20 @@ pub struct Media {
     pub thumb_width: u32,
     #[serde(default = "default_thumb_workers")]
     pub thumb_workers: usize,
-    #[serde(default = "default_ass")]
-    pub ass_enabled: bool,
-    /// Pre-transcoding: files the browser cannot play are converted in the background instead of
-    /// being served on demand. Include the extra container extensions in `extensions` when enabled.
-    #[serde(default)]
-    pub transcode: bool,
-    /// Maximum output height in pixels for converted video (default: 720).
+    /// Pre-transcoding output height in pixels (mandatory pre-processing cannot be disabled).
     #[serde(default = "default_transcode_height")]
     pub transcode_height: u32,
-    /// Conversion schedule: "immediate" converts as soon as a file is scanned, "idle" only inside
-    /// the window below. Default: idle.
-    #[serde(default = "default_transcode_mode")]
-    pub transcode_mode: String,
-    /// Start of the idle window, local time as HH:MM (default: 02:00).
-    #[serde(default = "default_transcode_start")]
-    pub transcode_start: String,
-    /// End of the idle window, local time as HH:MM (default: 06:00). A window whose start is later
-    /// than its end wraps over midnight.
-    #[serde(default = "default_transcode_end")]
-    pub transcode_end: String,
-    /// Replace the source file after conversion instead of writing a `.transcoded.mp4` copy next to it.
+    /// Replace the original file after pre-transcoding instead of writing a `.transcoded.mp4` copy.
     #[serde(default)]
     pub transcode_overwrite: bool,
+    /// Passive automatic scan window (local time, HH:MM). Runs only when nobody is using the service.
+    #[serde(default = "default_idle_scan_start")]
+    pub idle_scan_start: String,
+    #[serde(default = "default_idle_scan_end")]
+    pub idle_scan_end: String,
+    /// Whether the passive idle-time auto scan is enabled (on by default; can be turned off).
+    #[serde(default = "default_idle_scan_enabled")]
+    pub idle_scan_enabled: bool,
 }
 
 fn default_host() -> String { "0.0.0.0".into() }
@@ -92,11 +85,10 @@ fn default_data_dir() -> String { "data".into() }
 fn default_name() -> String { "Shorts Tube".into() }
 fn default_thumb_width() -> u32 { 480 }
 fn default_thumb_workers() -> usize { 2 }
-fn default_ass() -> bool { true }
 fn default_transcode_height() -> u32 { 720 }
-fn default_transcode_mode() -> String { "idle".into() }
-fn default_transcode_start() -> String { "02:00".into() }
-fn default_transcode_end() -> String { "06:00".into() }
+fn default_idle_scan_enabled() -> bool { true }
+fn default_idle_scan_start() -> String { "02:00".into() }
+fn default_idle_scan_end() -> String { "06:00".into() }
 fn default_exts() -> Vec<String> {
     // Browser-playable containers plus common containers available with on-demand transcoding.
     [
@@ -133,13 +125,11 @@ impl Default for Media {
             extensions: default_exts(),
             thumb_width: default_thumb_width(),
             thumb_workers: default_thumb_workers(),
-            ass_enabled: default_ass(),
-            transcode: false,
             transcode_height: default_transcode_height(),
-            transcode_mode: default_transcode_mode(),
-            transcode_start: default_transcode_start(),
-            transcode_end: default_transcode_end(),
             transcode_overwrite: false,
+            idle_scan_start: default_idle_scan_start(),
+            idle_scan_end: default_idle_scan_end(),
+            idle_scan_enabled: default_idle_scan_enabled(),
         }
     }
 }
@@ -178,12 +168,13 @@ impl Config {
         let media_present = doc.get("media").is_some();
         if media_present
             || self.media.extensions != default_exts()
-            || self.media.transcode
+            || self.media.thumb_width != default_thumb_width()
+            || self.media.thumb_workers != default_thumb_workers()
             || self.media.transcode_height != default_transcode_height()
-            || self.media.transcode_mode != default_transcode_mode()
-            || self.media.transcode_start != default_transcode_start()
-            || self.media.transcode_end != default_transcode_end()
             || self.media.transcode_overwrite
+            || self.media.idle_scan_start != default_idle_scan_start()
+            || self.media.idle_scan_end != default_idle_scan_end()
+            || !self.media.idle_scan_enabled
         {
             let media = doc
                 .entry("media")
@@ -196,12 +187,19 @@ impl Config {
                 arr.push(ext.clone());
             }
             m["extensions"] = toml_edit::value(arr);
-            m["transcode"] = toml_edit::value(self.media.transcode);
+            m["thumb_width"] = toml_edit::value(self.media.thumb_width as i64);
+            m["thumb_workers"] = toml_edit::value(self.media.thumb_workers as i64);
             m["transcode_height"] = toml_edit::value(self.media.transcode_height as i64);
-            m["transcode_mode"] = toml_edit::value(self.media.transcode_mode.clone());
-            m["transcode_start"] = toml_edit::value(self.media.transcode_start.clone());
-            m["transcode_end"] = toml_edit::value(self.media.transcode_end.clone());
             m["transcode_overwrite"] = toml_edit::value(self.media.transcode_overwrite);
+            m["idle_scan_start"] = toml_edit::value(self.media.idle_scan_start.clone());
+            m["idle_scan_end"] = toml_edit::value(self.media.idle_scan_end.clone());
+            m["idle_scan_enabled"] = toml_edit::value(self.media.idle_scan_enabled);
+            // Drop legacy switch fields: pre-processing is mandatory and cannot be disabled.
+            m.remove("transcode");
+            m.remove("transcode_mode");
+            m.remove("transcode_start");
+            m.remove("transcode_end");
+            m.remove("ass_enabled");
         }
         if doc.get("branding").is_some() || !self.branding.tagline.is_empty() {
             let branding = doc
@@ -238,12 +236,76 @@ impl Config {
             doc["libraries"] = toml_edit::Item::ArrayOfTables(aot);
         }
         let text = doc.to_string();
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(&tmp, path)?;
-        Ok(())
+        Ok(write_atomic(path, &text)?)
     }
 
+    /// Reject obviously broken values before they reach disk. Returns a user-facing
+    /// message so the admin page can show it instead of a generic 500.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.server.data_dir.trim().is_empty() {
+            return Err("数据目录不能为空".into());
+        }
+        if self.media.extensions.is_empty() {
+            return Err("媒体扩展名列表不能为空".into());
+        }
+        if !(16..=4096).contains(&self.media.thumb_width) {
+            return Err(format!("封面宽度需在 16-4096 之间（当前 {}）", self.media.thumb_width));
+        }
+        if !(1..=8).contains(&self.media.thumb_workers) {
+            return Err(format!("封面线程数需在 1-8 之间（当前 {}）", self.media.thumb_workers));
+        }
+        if self.media.transcode_height != 0 && !(144..=4320).contains(&self.media.transcode_height) {
+            return Err(format!("转码高度需为 0 或 144-4320（当前 {}）", self.media.transcode_height));
+        }
+        for (label, v) in [
+            ("自动扫描开始", &self.media.idle_scan_start),
+            ("自动扫描结束", &self.media.idle_scan_end),
+        ] {
+            if chrono::NaiveTime::parse_from_str(v.trim(), "%H:%M").is_err() {
+                return Err(format!("{label}时间需为 HH:MM（当前 {v}）"));
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        for lib in &self.libraries {
+            if lib.id.trim().is_empty() || lib.name.trim().is_empty() || lib.path.trim().is_empty() {
+                return Err("媒体库的 id、名称、路径都不能为空".into());
+            }
+            if !seen.insert(lib.id.as_str()) {
+                return Err(format!("媒体库 id 重复：{}", lib.id));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Counter for unique temp file names so two concurrent saves never share a file.
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Write `text` to `path` atomically: unique temp file -> fsync -> rename -> fsync dir.
+/// A crash or power loss therefore leaves either the old file or the new file, never
+/// a truncated one, and concurrent saves cannot interleave.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    let stem = path.file_name().and_then(|s| s.to_str()).unwrap_or("config.toml");
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".{stem}.{}.{}.tmp", std::process::id(), seq));
+    let res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, path)?;
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+impl Config {
     pub fn accepted_ext(&self, ext: &str) -> bool {
         let e = ext.to_ascii_lowercase();
         self.media.extensions.iter().any(|x| x.eq_ignore_ascii_case(&e))

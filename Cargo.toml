@@ -2,8 +2,14 @@
 name = "shorts-tube"
 version = "1.0.0"
 edition = "2021"
+rust-version = "1.88"
 description = "Local-first short video streaming server with persistent media index"
 license = "GPL-2.0-only"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
 
 [[bin]]
 name = "shortstube"

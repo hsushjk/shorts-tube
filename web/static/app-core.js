@@ -39,8 +39,11 @@ const state = {
   adminEditingLib: null,
   adminLibForm: false,
   adminNewUser: false,
+  adminDirty: false,
+  adminPendingLogo: null,
   customBtn: null,
   debug: false,
+  landscapeFsCard: null,
 };
 
 let prefsPushTimer = null;
@@ -144,6 +147,7 @@ const ICON = {
   sound: '<path d="M4 9.5h3L11 6v12l-4-3.5H4z"/><path d="M15 8.6a4.8 4.8 0 0 1 0 6.8"/>',
   mute: '<path d="M4 9.5h3L11 6v12l-4-3.5H4z"/><path d="M15.5 9.5l4 5M19.5 9.5l-4 5"/>',
   dots: '<circle cx="6" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="18" cy="12" r="1.7"/>',
+  expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
 };
 
 function svg(path, cls = "") {
@@ -189,6 +193,34 @@ function closeLangSheet() {
   if (el) el.hidden = true;
 }
 
+function snapshotSideInputs(root) {
+  const active = document.activeElement;
+  const values = [];
+  root.querySelectorAll("input").forEach((el, i) => {
+    if (!el.value && !el.checked) return;
+    values.push({ i, id: el.id, value: el.value, checked: el.checked });
+  });
+  return { activeId: active && root.contains(active) ? active.id : "", values };
+}
+
+function restoreSideInputs(root, snap) {
+  if (!snap) return;
+  root.querySelectorAll("input").forEach((el, i) => {
+    const v = snap.values.find((x) => x.i === i) || (el.id && snap.values.find((x) => x.id === el.id));
+    if (!v) return;
+    if (v.value) el.value = v.value;
+    if (v.checked) el.checked = true;
+  });
+  if (!snap.activeId) return;
+  const el = root.querySelector(`#${CSS.escape(snap.activeId)}`);
+  if (!el) return;
+  el.focus();
+  try {
+    const pos = el.value.length;
+    el.setSelectionRange(pos, pos);
+  } catch { /* not a text field */ }
+}
+
 function renderSide() {
   const p = STPrefs.get();
   const b = state.brand || {};
@@ -223,6 +255,8 @@ function renderSide() {
     <div class="side-sec"><label>无痕浏览</label>${segHtml("incognito", [["off", "关闭"], ["on", "开启"]], p.incognito ? "on" : "off")}</div>
     <div class="side-sec"><label>界面缩放</label>${segHtml("scale", [["1", "小"], ["1.15", "标准"], ["1.3", "大"]], p.scale)}</div>
     <div class="side-sec"><label>弹幕字号</label>${segHtml("dmSize", [["small", "小"], ["large", "大"]], p.dmSize)}</div>
+    <div class="side-sec"><label>循环播放</label>${segHtml("loop", [["on", "开启"], ["off", "关闭"]], p.loop ? "on" : "off")}</div>
+    <div class="side-sec"><label>沉浸模式</label>${segHtml("immersive", [["off", "关闭"], ["on", "开启"]], p.immersive ? "on" : "off")}</div>
     <div class="side-sec"><label>语言</label><button class="side-lang-btn" id="langBtn"><span>${escapeHtml(langLabel(p.lang))}</span>${svg('<path d="M6 9l6 6 6-6"/>', "caret")}</button></div>`;
 
   const customHtml = customButtonVisible()
@@ -235,7 +269,11 @@ function renderSide() {
     ? `<div class="side-foot">${customHtml}${adminHtml}<button class="btn-wide ghost" id="pwBtn">修改密码</button><button class="btn-wide danger" id="logoutBtn">退出登录</button></div>`
     : ((customHtml || adminHtml) ? `<div class="side-foot">${customHtml}${adminHtml}</div>` : "");
 
+  // A background refreshMe() can land while the user is typing in the login form; carry the
+  // typed values, focus and caret across the re-render instead of dropping them.
+  const snap = snapshotSideInputs(box);
   box.innerHTML = brandHtml + inUser + prefsHtml + footHtml;
+  restoreSideInputs(box, snap);
 
   // Five clicks on the sidebar logo toggle the debug overlay (local memory only; not persisted).
   let brandClicks = 0, brandLast = 0;
@@ -264,9 +302,16 @@ function renderSide() {
       if (pref === "scale") patch.scale = Number(v);
       else if (pref === "incognito") patch.incognito = v === "on";
       else if (pref === "dmSize") patch.dmSize = v;
+      else if (pref === "loop") patch.loop = v === "on";
+      else if (pref === "immersive") patch.immersive = v === "on";
       else patch.theme = v;
       STPrefs.set(patch);
       b2.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b2));
+      if (pref === "loop" && typeof applyLoop === "function") applyLoop();
+      if (pref === "immersive" && typeof applyImmersive === "function") {
+        applyImmersive(v === "on");
+        toast(v === "on" ? "已开启沉浸模式" : "已关闭沉浸模式");
+      }
     });
   });
 
@@ -404,6 +449,9 @@ function toggleSide(force) {
   state.sideOpen = open;
   $("app").classList.toggle("side-open", open);
   $("side").setAttribute("aria-hidden", open ? "false" : "true");
+  // aria-hidden alone leaves the inputs tabbable; inert also removes them from the
+  // tab order and from screen readers while the drawer is closed.
+  $("side").inert = !open;
   if (open) {
     pauseAll();
     refreshMe().then(renderSide);
@@ -457,6 +505,13 @@ function applyAnnouncement() {
   const body = $("annBody");
   if (body) body.innerHTML = renderMarkdown(text);
   el.hidden = false;
+}
+
+function closeAnnouncement() {
+  const el = $("annModal");
+  if (!el) return;
+  try { sessionStorage.setItem("st_ann_seen", (state.announcement || "").trim()); } catch { /* ignore */ }
+  el.hidden = true;
 }
 
 function renderMaint() {

@@ -12,13 +12,24 @@ pub(super) fn authorized_media(st: &AppState, user: Option<&User>, media_id: i64
     Some((media, path))
 }
 
+/// Same as `authorized_media`, but also hides entries that are not published yet (pending/retired)
+/// unless the caller is an administrator. Media streams report "still transcoding" themselves.
+pub(super) fn authorized_ready_media(st: &AppState, user: Option<&User>, media_id: i64) -> Option<(VideoRow, PathBuf)> {
+    let (media, path) = authorized_media(st, user, media_id)?;
+    if media.status != crate::db::STATUS_READY && !user.map(crate::auth::is_admin).unwrap_or(false) {
+        return None;
+    }
+    Some((media, path))
+}
+
 pub(super) async fn stream_video(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
     let user = current_user(&st, &h);
     let Some((media, path)) = authorized_media(&st, user.as_ref(), id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     // Entries waiting for conversion are not listed anywhere; direct requests get a clear answer.
-    if media.status != crate::db::STATUS_READY {
+    let admin = user.as_ref().map(crate::auth::is_admin).unwrap_or(false);
+    if media.status != crate::db::STATUS_READY && !admin {
         return (
             StatusCode::CONFLICT,
             Json(json!({ "error": "该视频正在转码，完成后可播放", "pending": true })),
@@ -56,13 +67,13 @@ pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, 
     }
     match st.db.set_progress(user.id, media.id, pos, dur) {
         Ok(()) => Json(json!({ "ok": true, "saved": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
 pub(super) async fn get_poster(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
     let user = current_user(&st, &h);
-    let Some((_media, src_path)) = authorized_media(&st, user.as_ref(), id) else {
+    let Some((_media, src_path)) = authorized_ready_media(&st, user.as_ref(), id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let thumb = st.thumb_path(id);
@@ -73,6 +84,9 @@ pub(super) async fn get_poster(State(st): State<Arc<AppState>>, h: HeaderMap, Ax
         let width = st.config().media.thumb_width;
         let (p, t) = (src_path.clone(), thumb.clone());
         if crate::thumbs::claim_thumb(&st, id) {
+            // Bounded by `media.thumb_workers`: without this a first feed load after a scan would
+            // start one ffmpeg per visible tile and thrash the media disk.
+            let _permit = st.thumb_gate.clone().acquire_owned().await.ok();
             let ok = tokio::task::spawn_blocking(move || crate::thumbs::make_thumb(&p, &t, width))
                 .await
                 .unwrap_or(false);
@@ -94,7 +108,7 @@ pub(super) async fn get_poster(State(st): State<Arc<AppState>>, h: HeaderMap, Ax
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "image/jpeg"),
-                (header::CACHE_CONTROL, "public, max-age=86400"),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
             ],
             bytes,
         )
@@ -127,7 +141,7 @@ pub(super) async fn get_ass(
     ApiQuery(q): ApiQuery<TrackQuery>,
 ) -> Response {
     let user = current_user(&st, &h);
-    let Some((media, path)) = authorized_media(&st, user.as_ref(), id) else {
+    let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     let tracks = subs::parse_subs(&media.subs);
@@ -139,12 +153,12 @@ pub(super) async fn get_ass(
         let Some(ass) = ass_for(&path) else {
             return (StatusCode::NOT_FOUND, Json(json!({ "error": "没有弹幕文件" }))).into_response();
         };
-        return match tokio::fs::read(&ass).await {
+        return match read_subtitle(&ass).await {
             Ok(bytes) => (
                 StatusCode::OK,
                 [
                     (header::CONTENT_TYPE, "text/x-ssa; charset=utf-8"),
-                    (header::CACHE_CONTROL, "public, max-age=3600"),
+                    (header::CACHE_CONTROL, "private, max-age=3600"),
                 ],
                 bytes,
             )
@@ -154,7 +168,15 @@ pub(super) async fn get_ass(
     }
     let idx = match q.track {
         Some(i) => i,
-        None => match tracks.iter().position(|t| t.kind == "ass") {
+        // No explicit track: use the biggest ASS file (the richest danmaku), matching the
+        // player's "largest wins" rule for multiple sidecars.
+        None => match tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.kind == "ass")
+            .max_by_key(|(_, t)| t.size)
+            .map(|(i, _)| i)
+        {
             Some(i) => i,
             None => {
                 return (StatusCode::NOT_FOUND, Json(json!({ "error": "没有弹幕文件" }))).into_response();
@@ -170,12 +192,12 @@ pub(super) async fn get_ass(
     let Some(ass) = sub_track_path(&st, &media, &path, idx) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "没有弹幕文件" }))).into_response();
     };
-    match tokio::fs::read(&ass).await {
+    match read_subtitle(&ass).await {
         Ok(bytes) => (
             StatusCode::OK,
             [
                 (header::CONTENT_TYPE, "text/x-ssa; charset=utf-8"),
-                (header::CACHE_CONTROL, "public, max-age=3600"),
+                (header::CACHE_CONTROL, "private, max-age=3600"),
             ],
             bytes,
         )
@@ -191,7 +213,7 @@ pub(super) async fn get_sub(
     AxPath((id, idx)): AxPath<(i64, usize)>,
 ) -> Response {
     let user = current_user(&st, &h);
-    let Some((media, path)) = authorized_media(&st, user.as_ref(), id) else {
+    let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     let tracks = subs::parse_subs(&media.subs);
@@ -204,6 +226,12 @@ pub(super) async fn get_sub(
     let Some(file) = sub_track_path(&st, &media, &path, idx) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "字幕轨道不存在" }))).into_response();
     };
+    match tokio::fs::metadata(&file).await {
+        Ok(m) if m.len() > MAX_SUBTITLE_BYTES => {
+            return (StatusCode::PAYLOAD_TOO_LARGE, Json(json!({ "error": "字幕文件过大" }))).into_response();
+        }
+        _ => {}
+    }
     let raw = match tokio::fs::read_to_string(&file).await {
         Ok(s) => s,
         Err(_) => return (StatusCode::NOT_FOUND, Json(json!({ "error": "字幕文件不存在" }))).into_response(),
@@ -213,11 +241,24 @@ pub(super) async fn get_sub(
         StatusCode::OK,
         [
             (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::CACHE_CONTROL, "private, max-age=3600"),
         ],
         vtt,
     )
         .into_response()
+}
+
+/// Subtitle files are read into memory, so cap their size (a multi-GB .ass would OOM the server).
+const MAX_SUBTITLE_BYTES: u64 = 8 * 1024 * 1024;
+
+async fn read_subtitle(path: &StdPath) -> std::io::Result<Vec<u8>> {
+    match tokio::fs::metadata(path).await {
+        Ok(m) if m.len() > MAX_SUBTITLE_BYTES => {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "subtitle too large"))
+        }
+        _ => {}
+    }
+    tokio::fs::read(path).await
 }
 
 /// Streams a file with HTTP Range support.

@@ -16,6 +16,20 @@ function wireGlobal() {
   $("searchBack").addEventListener("click", () => switchView("feed"));
   $("listBack").addEventListener("click", () => switchView("feed"));
   $("adminBack").addEventListener("click", () => switchView("feed"));
+  const adminSaveBtn = $("adminSaveBtn");
+  if (adminSaveBtn) adminSaveBtn.addEventListener("click", () => { if (typeof saveAllAdminSettings === "function") saveAllAdminSettings(); });
+  const adminBodyEl = $("adminBody");
+  if (adminBodyEl) {
+    adminBodyEl.addEventListener("input", () => { if (typeof markAdminDirty === "function") markAdminDirty(); });
+    adminBodyEl.addEventListener("change", () => { if (typeof markAdminDirty === "function") markAdminDirty(); });
+  }
+  window.addEventListener("beforeunload", (e) => {
+    if (state.view === "admin" && state.adminDirty) {
+      e.preventDefault();
+      e.returnValue = "";
+      return "";
+    }
+  });
   $("searchGo").addEventListener("click", () => doSearch(1));
   $("searchInput").addEventListener("keydown", (e) => { if (e.key === "Enter") doSearch(1); });
   $("searchInput").addEventListener("input", () => {
@@ -36,20 +50,10 @@ function wireGlobal() {
 
   // Close announcement modal
   const annClose = $("annClose");
-  if (annClose) {
-    annClose.addEventListener("click", () => {
-      try { sessionStorage.setItem("st_ann_seen", (state.announcement || "").trim()); } catch { /* ignore */ }
-      $("annModal").hidden = true;
-    });
-  }
+  if (annClose) annClose.addEventListener("click", closeAnnouncement);
   const annModal = $("annModal");
   if (annModal) {
-    annModal.addEventListener("click", (e) => {
-      if (e.target === annModal) {
-        try { sessionStorage.setItem("st_ann_seen", (state.announcement || "").trim()); } catch { /* ignore */ }
-        annModal.hidden = true;
-      }
-    });
+    annModal.addEventListener("click", (e) => { if (e.target === annModal) closeAnnouncement(); });
   }
 
   // Close Markdown modal
@@ -61,7 +65,6 @@ function wireGlobal() {
       if (e.target === mdModal) closeMarkdownModal();
     });
   }
-
   // Close language drawer
   const langClose = $("langClose");
   if (langClose) langClose.addEventListener("click", closeLangSheet);
@@ -108,6 +111,8 @@ function wireGlobal() {
       return;
     }
     if (state.view === "maint") return;
+    const ann = $("annModal");
+    if (ann && !ann.hidden) { if (e.key === "Escape") closeAnnouncement(); return; }
     const md = $("mdModal");
     if (md && !md.hidden) { if (e.key === "Escape") closeMarkdownModal(); return; }
     const ls = $("langSheet");
@@ -117,6 +122,7 @@ function wireGlobal() {
       return;
     }
     if (e.target && /input|textarea|select/i.test(e.target.tagName)) return;
+    if (state.landscapeFsCard && (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "j" || e.key === "k")) return;
     const scroll = $("feedScroll");
     if (e.key === "ArrowDown" || e.key === "j") { e.preventDefault(); scrollBy(1); }
     else if (e.key === "ArrowUp" || e.key === "k") { e.preventDefault(); scrollBy(-1); }
@@ -141,7 +147,7 @@ function wireGlobal() {
 
   let ticking = false;
   $("feedScroll").addEventListener("scroll", () => {
-    if (ticking || state.sideOpen) return;
+    if (ticking || state.sideOpen || state.landscapeFsCard) return;
     ticking = true;
     requestAnimationFrame(() => {
       ticking = false;
@@ -163,6 +169,7 @@ function wireGlobal() {
   window.addEventListener("st:prefs", () => {
     applyMute();
     applyRate();
+    if (typeof applyLoop === "function") applyLoop();
     syncCapsules();
     syncDebug();
     if (typeof refreshTracksAll === "function") refreshTracksAll();
@@ -223,9 +230,9 @@ function showSplash() {
 async function boot() {
   wireGlobal();
   if (typeof applyLanguage === "function") applyLanguage();
-  const d = await refreshMe();
   startPresence();
   pingPresence();
+  const d = await refreshMe();
   const splash = d && d.splash !== false ? showSplash : () => Promise.resolve();
   if (d && d.maintenance && !state.admin) {
     renderSide();
@@ -241,6 +248,10 @@ async function boot() {
   } catch { /* ignore when signed out */ }
   renderSide();
   if (typeof applyLanguage === "function") applyLanguage();
+  if (STPrefs.get().immersive && !document.fullscreenElement) {
+    // Fullscreen cannot be entered without a user gesture, so reset the stored switch.
+    STPrefs.set({ immersive: false });
+  }
   loadCats();
   await loadFeed(true);
   syncCapsules();
@@ -394,17 +405,53 @@ function runCustomButton() {
 }
 
 let presenceTimer = null;
+let visitorSid = "";
+function presenceSid() {
+  if (visitorSid) return visitorSid;
+  try {
+    const k = "st_sid";
+    let v = localStorage.getItem(k) || "";
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(v)) {
+      v = Math.random().toString(36).slice(2) + Date.now().toString(36);
+      localStorage.setItem(k, v);
+    }
+    visitorSid = v;
+  } catch (e) {
+    visitorSid = "";
+  }
+  return visitorSid;
+}
 function pingPresence() {
-  // Presence counts signed-in users: anonymous visitors send no heartbeat (the server ignores them).
-  if (!state.me) return;
-  api("/api/presence", { method: "POST", body: "{}" }).catch(() => {});
+  // Every open page counts (signed-in users and anonymous visitors alike); the sid distinguishes
+  // visitors behind the same address. The response also carries the "task in progress" notice.
+  const sid = presenceSid();
+  api("/api/presence", { method: "POST", body: JSON.stringify(sid ? { sid } : {}) })
+    .then((r) => {
+      state.online = r && typeof r.online === "number" ? r.online : state.online;
+      if (r && r.automation) showAutomationNotice(r.automation);
+    })
+    .catch(() => {});
 }
 function startPresence() {
   if (presenceTimer) return;
-  presenceTimer = setInterval(pingPresence, 20000);
+  presenceTimer = setInterval(pingPresence, 10000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pingPresence(); });
 }
+let automationTimer = null;
+function showAutomationNotice(_msg) {
+  const el = $("automationBar");
+  if (!el) return;
+  el.textContent = t("自动化工作执行中，期间可能会带来卡顿");
+  el.hidden = false;
+  clearTimeout(automationTimer);
+  automationTimer = setTimeout(() => { el.hidden = true; }, 8000);
+}
 
-
+// Register the service worker so the app is installable and its shell opens offline.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js").catch(() => {});
+  });
+}
 
 boot();

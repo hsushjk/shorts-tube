@@ -9,11 +9,14 @@ mod media;
 
 use crate::auth;
 
+use crate::pipeline;
+
 use crate::config::Config;
 
 use crate::db::{media_rank, User, VideoRow};
 
-use crate::scan::{ass_for, ScanState};
+use crate::presence;
+use crate::scan::ass_for;
 
 use crate::state::AppState;
 
@@ -97,53 +100,48 @@ where
 /// Client IP: connection address by default; with `server.trust_proxy = true`, uses the first X-Forwarded-For address.
 fn client_ip(st: &AppState, h: &HeaderMap, addr: SocketAddr) -> String {
     if st.config().server.trust_proxy {
+        // Only the right-most hop is trustworthy: it is the address our reverse proxy appended,
+        // while everything to its left came from the client and can be forged.
         if let Some(v) = h.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = v.split(',').next().map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                return first.to_string();
+            if let Some(last) = v.split(',').map(str::trim).rfind(|s| !s.is_empty()) {
+                return last.to_string();
+            }
+        }
+        if let Some(v) = h.get("x-real-ip").and_then(|v| v.to_str().ok()) {
+            let t = v.trim();
+            if !t.is_empty() {
+                return t.to_string();
             }
         }
     }
     addr.ip().to_string()
 }
 
-/// Cancels and waits for an in-progress scan (up to about 3 seconds) so admin operations do not race with indexing.
-async fn stop_scan(scan: &Arc<ScanState>) {
-    if !scan.running.load(std::sync::atomic::Ordering::SeqCst) {
-        return;
-    }
-    scan.cancel.store(true, std::sync::atomic::Ordering::SeqCst);
-    for _ in 0..120 {
-        tokio::time::sleep(Duration::from_millis(25)).await;
-        if !scan.running.load(std::sync::atomic::Ordering::SeqCst) {
-            return;
-        }
-    }
+/// Public wrapper used by main() during graceful shutdown.
+pub async fn stop_pipeline_for_shutdown(st: &Arc<AppState>) {
+    stop_pipeline(st).await;
 }
 
-/// Stops conversion and any running scan, then starts a fresh scan. Conversion resumes when the scan
-/// finishes; an in-flight ffmpeg process is terminated first so no work overlaps the index rewrite.
-async fn rescan_after_change(st: &Arc<AppState>) {
-    stop_scan(&st.scan).await;
-    transcode::pause(st);
-    let started = st.scan.spawn_scan(
-        Arc::clone(&st.config()),
-        st.db.clone(),
-        st.data_dir.clone(),
-        false,
-    );
-    if started {
-        let st2 = Arc::clone(st);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                if !st2.scan.is_running() {
-                    transcode::resume(&st2);
-                    break;
-                }
-            }
-        });
-    } else {
-        transcode::resume(st);
+/// Cancels the running pipeline (if any) and waits briefly until it stops.
+/// Saving settings or changing libraries never starts a scan by itself; the administrator
+/// triggers scans manually with the "扫描媒体库" button (or the idle auto scan runs when enabled).
+async fn stop_pipeline(st: &Arc<AppState>) {
+    st.pipeline.cancel_flag().store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..200 {
+        if !st.pipeline.is_running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // The `running` flag is cleared just before the thread returns; join it so that no database or
+    // file write can overlap with the caller's next operation (config replace, shutdown, ...).
+    let ps = Arc::clone(&st.pipeline);
+    let joined =
+        tokio::task::spawn_blocking(move || ps.wait_stopped(Duration::from_secs(10)))
+            .await
+            .unwrap_or(false);
+    if !joined {
+        tracing::warn!("流水线线程 10 秒内未退出，继续后续操作");
     }
 }
 
@@ -154,6 +152,10 @@ pub fn app(state: Arc<AppState>) -> Router {
         // ---- Pages / PWA / branding ----
         .route("/", get(index))
         .route("/healthz", get(healthz))
+        // The service worker must live at the site root (its scope is the whole app), and browsers
+        // probe /favicon.ico directly: serving both here is what makes the PWA installable.
+        .route("/sw.js", get(serve_sw))
+        .route("/favicon.ico", get(serve_favicon))
         .route("/manifest.webmanifest", get(serve_manifest))
         .route("/brand/logo.png", get(serve_brand_logo))
         .route("/brand/icon-192.png", get(serve_brand_icon_192))
@@ -180,6 +182,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/prefs", get(api_prefs_get).put(api_prefs_put))
         .route("/api/announcement", get(api_announcement))
         .route("/api/presence", post(api_presence))
+        .route("/api/pipeline", get(api_pipeline))
         // ---- Media ----
         .route("/api/media/{id}", get(api_media_one))
         .route("/api/video/{id}", get(stream_video))
@@ -188,8 +191,11 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/sub/{id}/{idx}", get(get_sub))
         .route("/api/progress", post(api_progress))
         // ---- Administration ----
-        .route("/api/admin/scan", post(api_scan))
-        .route("/api/admin/scan/status", get(api_scan_status))
+        .route("/api/admin/scan", post(api_admin_scan))
+        .route("/api/admin/scan/status", get(api_admin_scan_status))
+        .route("/api/admin/logs", get(api_admin_logs).delete(api_admin_logs_clear))
+        .route("/api/admin/activity", get(api_admin_activity).delete(api_admin_activity_clear))
+        .route("/api/admin/log-limit", put(api_admin_log_limit))
         .route("/api/admin/libraries", get(api_admin_libraries).post(api_admin_library_add))
         .route("/api/admin/libraries/{id}", put(api_admin_library_update).delete(api_admin_library_delete))
         .route("/api/admin/users/create", post(api_admin_user_create))
@@ -202,7 +208,6 @@ pub fn app(state: Arc<AppState>) -> Router {
             "/api/admin/thumbnails/status",
             get(api_admin_thumbnails_status),
         )
-        .route("/api/admin/transcode/retry", post(api_admin_transcode_retry))
         .route("/api/admin/settings", get(api_admin_settings))
         .route("/api/admin/announcement", put(api_admin_announcement))
         .route("/api/admin/maintenance", put(api_admin_maintenance))
@@ -216,8 +221,52 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/admin/custom-button", put(api_admin_custom_button_put))
         .layer(axum::middleware::from_fn(static_cache_mw))
         .layer(axum::middleware::from_fn_with_state(state.clone(), maintenance_mw))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), admin_guard_mw))
         .layer(axum::middleware::from_fn(access_log_mw))
+        // Outermost layer so 4xx/5xx and streamed responses carry the headers too.
+        .layer(axum::middleware::from_fn(security_headers_mw))
         .with_state(state)
+}
+
+/// Serves the service worker from the site root with `Service-Worker-Allowed: /` so a single file
+/// controls every page instead of only its own directory.
+async fn serve_sw(State(st): State<Arc<AppState>>) -> Response {
+    match tokio::fs::read(st.web_dir.join("static").join("sw.js")).await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, HeaderValue::from_static("text/javascript; charset=utf-8")),
+                (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+                (
+                    header::HeaderName::from_static("service-worker-allowed"),
+                    HeaderValue::from_static("/"),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn serve_favicon() -> Response {
+    ([(header::LOCATION, "/static/icons/icon.svg")], StatusCode::FOUND).into_response()
+}
+
+/// Defence in depth for the admin API: every `/api/admin/*` request is checked here, so a handler
+/// that forgets its own `require_admin` call can no longer expose an admin action.
+async fn admin_guard_mw(
+    State(st): State<Arc<AppState>>,
+    req: AxRequest,
+    next: axum::middleware::Next,
+) -> Response {
+    if req.uri().path().starts_with("/api/admin/") {
+        let h = req.headers().clone();
+        if let Err(r) = require_admin(&st, &h) {
+            return r;
+        }
+    }
+    next.run(req).await
 }
 
 /// Structured access log: method, path, status, duration (skips /static and /healthz).
@@ -240,14 +289,23 @@ async fn access_log_mw(req: AxRequest, next: axum::middleware::Next) -> Response
 }
 
 async fn healthz(State(st): State<Arc<AppState>>) -> Response {
+    // Readiness, not just liveness: a wedged or read-only database must show up here so a
+    // monitor (or supervisor restart loop) can act instead of a permanent "ok".
+    let db_ok = st.db.ping();
     let maintenance = st.db.get_setting("maintenance").ok().flatten().as_deref() == Some("1");
-    Json(json!({
-        "ok": true,
-        "status": if maintenance { "maintenance" } else { "ok" },
-        "maintenance": maintenance,
-        "version": env!("CARGO_PKG_VERSION"),
-    }))
-    .into_response()
+    let status = if !db_ok { "degraded" } else if maintenance { "maintenance" } else { "ok" };
+    let code = if db_ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+    (
+        code,
+        Json(json!({
+            "ok": db_ok,
+            "status": status,
+            "db": db_ok,
+            "maintenance": maintenance,
+            "version": env!("CARGO_PKG_VERSION"),
+        })),
+    )
+        .into_response()
 }
 
 /// Maintenance mode: non-administrators may only use authentication endpoints and /api/me; other APIs return 503.
@@ -264,7 +322,7 @@ async fn maintenance_mw(
     if !on {
         return next.run(req).await;
     }
-    if path == "/api/me" || path == "/api/login" || path == "/api/logout" || path == "/api/presence" {
+    if path == "/api/me" || path == "/api/login" || path == "/api/logout" || path == "/api/presence" || path == "/api/pipeline" {
         return next.run(req).await;
     }
     if let Some(u) = current_user(&st, req.headers()) {
@@ -279,6 +337,25 @@ async fn maintenance_mw(
         .into_response()
 }
 
+/// Baseline security headers for every response (pages, APIs, media streams).
+async fn security_headers_mw(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let mut res = next.run(req).await;
+    let h = res.headers_mut();
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            // Note: no `'unsafe-inline'` on script-src — the pages load only external /static/*.js.
+            "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; \
+             style-src 'self' 'unsafe-inline'; script-src 'self'; \
+             connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        ),
+    );
+    res
+}
+
 /// Require revalidation of pages and static assets so new releases are picked up immediately.
 async fn static_cache_mw(req: axum::extract::Request, next: axum::middleware::Next) -> Response {
     let path = req.uri().path().to_string();
@@ -287,6 +364,17 @@ async fn static_cache_mw(req: axum::extract::Request, next: axum::middleware::Ne
         res.headers_mut().insert(header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache"));
     }
     res
+}
+
+/// Logs the underlying error and returns a generic 500 so internal details (paths, SQL text)
+/// never reach the client.
+pub(super) fn internal_error(err: impl std::fmt::Display) -> Response {
+    tracing::error!("请求处理失败: {err}");
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "服务器内部错误" })),
+    )
+        .into_response()
 }
 
 fn current_user(st: &AppState, h: &HeaderMap) -> Option<User> {
@@ -313,6 +401,8 @@ struct SubDto {
     idx: usize,
     kind: String,
     label: String,
+    /// Byte size of the sidecar; the player shows the richest track (largest) by default.
+    size: u64,
 }
 
 #[derive(Serialize)]
@@ -356,19 +446,24 @@ fn strip_ext(name: &str) -> String {
 }
 
 fn to_dto(cfg: &Config, v: VideoRow) -> VideoDto {
-    let library_name = cfg
-        .libraries
-        .iter()
-        .find(|l| l.id == v.library_id)
-        .map(|l| l.name.clone())
-        .unwrap_or_else(|| v.library_id.clone());
+    let library = cfg.libraries.iter().find(|l| l.id == v.library_id);
+    let library_name = library.map(|l| l.name.clone()).unwrap_or_else(|| v.library_id.clone());
     let tracks = subs::parse_subs(&v.subs);
     let tracks_json: Vec<SubDto> = tracks
         .iter()
         .enumerate()
-        .map(|(idx, t)| SubDto { idx, kind: t.kind.clone(), label: t.label.clone() })
+        .map(|(idx, t)| SubDto {
+            idx,
+            kind: t.kind.clone(),
+            label: t.label.clone(),
+            // Size is filled in by the scanner. Never stat the sidecar here: this runs once per
+            // item on every catalog request, and touching the media disk from a list request
+            // wakes a spinning drive for nothing. Rows indexed before sizes existed simply carry
+            // 0 until the next scan refreshes them.
+            size: t.size,
+        })
         .collect();
-    let needs_transcode = transcode::needs_transcode(cfg, &v.rel_path, &v.vcodec, &v.acodec);
+    let needs_transcode = transcode::needs_transcode(&v.rel_path, &v.vcodec, &v.acodec);
     VideoDto {
         id: v.id,
         library_id: v.library_id,
@@ -417,12 +512,24 @@ async fn index(State(st): State<Arc<AppState>>) -> Response {
 /// Simple in-memory per-key sliding window limiter: allows max attempts per window.
 fn rate_allow(st: &AppState, key: &str, max: usize, window_secs: i64) -> bool {
     let now = chrono::Utc::now().timestamp();
-    let Ok(mut map) = st.rate.lock() else { return true };
-    // Lazy cleanup: drop expired entries when the map grows beyond the cap; if still over the cap, clear it entirely.
+    // A poisoned lock must not disable the limiter: the data is a plain counter map.
+    let mut map = st.rate.lock().unwrap_or_else(|e| e.into_inner());
+    // Lazy cleanup: drop expired entries when the map grows beyond the cap. If it is still over the
+    // cap, evict the least recently used entries instead of clearing everything (clearing would let
+    // an attacker reset the limiter by filling the map with unique keys).
     if map.len() > 2048 {
         map.retain(|_, v| v.iter().any(|t| now - *t <= window_secs));
-        if map.len() > 2048 {
-            map.clear();
+        while map.len() > 2048 && !map.contains_key(key) {
+            let oldest = map
+                .iter()
+                .min_by_key(|(_, v)| v.iter().copied().max().unwrap_or(0))
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(k) => {
+                    map.remove(&k);
+                }
+                None => break,
+            }
         }
     }
     let entry = map.entry(key.to_string()).or_default();

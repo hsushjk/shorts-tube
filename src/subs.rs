@@ -11,6 +11,10 @@ pub struct SubTrack {
     pub label: String,
     /// File name relative to the video's directory.
     pub file: String,
+    /// Sidecar file size in bytes. Used to pick the richest track when several exist
+    /// (and so the default subtitle); 0 for rows written before this field existed.
+    #[serde(default)]
+    pub size: u64,
 }
 
 fn kind_rank(kind: &str) -> u8 {
@@ -30,47 +34,85 @@ pub fn is_sidecar_file_name(name: &str) -> bool {
     }
 }
 
-/// Collects subtitle tracks belonging to a video from the sidecar file names in its directory.
-/// `sidecars`: all .ass/.srt/.vtt file names in the directory.
-pub fn collect_subs(video_file_name: &str, sidecars: &[String], ass_enabled: bool) -> Vec<SubTrack> {
+/// Pre-lowered sidecar index for one directory: built in a single pass over the sidecar names,
+/// so matching each video is a couple of O(1) hash lookups instead of scanning every sidecar
+/// (a directory can hold tens of thousands of .ass danmaku files).
+#[derive(Default)]
+pub struct SidecarIndex {
+    /// Lowercased video stem -> candidate tracks (label "" = exact match, otherwise a language tag).
+    by_stem: std::collections::HashMap<String, Vec<SubTrack>>,
+}
+
+impl SidecarIndex {
+    /// Builds the index from all .ass/.srt/.vtt file names in a directory.
+    pub fn build(sidecars: &[(String, u64)]) -> Self {
+        let mut by_stem: std::collections::HashMap<String, Vec<SubTrack>> =
+            std::collections::HashMap::new();
+        for (name, size) in sidecars {
+            let Some((base, ext_raw)) = name.rsplit_once('.') else { continue };
+            let Some(kind) = ext_kind(ext_raw) else { continue };
+            let base_l = base.to_lowercase();
+            // Exact base name: `<stem>.<ext>`.
+            by_stem.entry(base_l.clone()).or_default().push(SubTrack {
+                kind: kind.to_string(),
+                label: String::new(),
+                file: name.clone(),
+                size: *size,
+            });
+            // Language-tagged variant: `<stem>.<label>.<ext>`; labels never contain dots.
+            if let Some((stem_l, label)) = base_l.rsplit_once('.') {
+                if !label.is_empty() && !label.contains('.') {
+                    by_stem.entry(stem_l.to_string()).or_default().push(SubTrack {
+                        kind: kind.to_string(),
+                        label: label.to_string(),
+                        file: name.clone(),
+                        size: *size,
+                    });
+                }
+            }
+        }
+        Self { by_stem }
+    }
+}
+
+/// Collects subtitle tracks belonging to a video from every sidecar in the directory.
+pub fn collect_subs(video_file_name: &str, index: &SidecarIndex) -> Vec<SubTrack> {
     let Some((stem, video_ext)) = video_file_name.rsplit_once('.') else { return vec![] };
     if stem.is_empty() {
         return vec![];
     }
+    // Transcoded copies are written as `<stem>.transcoded.mp4` (or `.transcoded-<id>.mp4`), while
+    // the sidecars keep the original `<stem>.ass` name. Strip the marker so danmaku/subtitles keep
+    // matching their video after a conversion.
+    let stem = match stem.rsplit_once(".transcoded") {
+        Some((base, suffix)) if suffix.is_empty() || suffix.starts_with('-') => base,
+        _ => stem,
+    };
     let stem_l = stem.to_lowercase();
     let video_ext_l = video_ext.to_lowercase();
-    let prefix = format!("{stem_l}.");
+    let Some(candidates) = index.by_stem.get(&stem_l) else { return vec![] };
     let mut out: Vec<SubTrack> = Vec::new();
-    for name in sidecars {
-        let Some((base, ext_raw)) = name.rsplit_once('.') else { continue };
-        let kind = match ext_raw.to_ascii_lowercase().as_str() {
-            "ass" => "ass",
-            "srt" => "srt",
-            "vtt" => "vtt",
-            _ => continue,
-        };
-        if kind == "ass" && !ass_enabled {
+    for t in candidates {
+        // A label equal to the video container ext (e.g. `<stem>.mp4.srt` for `<stem>.mp4`) is not a language tag.
+        if !t.label.is_empty() && t.label == video_ext_l {
             continue;
         }
-        let base_l = base.to_lowercase();
-        let label = if base_l == stem_l {
-            String::new()
-        } else if let Some(rest) = base_l.strip_prefix(&prefix) {
-            // Names such as a.mp4.srt (containing a video extension or multiple dots) are not treated as language tags.
-            if rest.is_empty() || rest.contains('.') || rest == video_ext_l {
-                continue;
-            }
-            rest.to_string()
-        } else {
-            continue;
-        };
-        out.push(SubTrack { kind: kind.to_string(), label, file: name.clone() });
+        out.push(t.clone());
     }
     out.sort_by(|a, b| {
         (kind_rank(&a.kind), &a.label, &a.file).cmp(&(kind_rank(&b.kind), &b.label, &b.file))
     });
     out.dedup_by(|a, b| a.file == b.file);
     out
+}
+
+fn ext_kind(ext: &str) -> Option<&'static str> {
+    match ext.to_ascii_lowercase().as_str() {
+        "ass" => Some("ass"),
+        "srt" => Some("srt"),
+        "vtt" => Some("vtt"),
+        _ => None,
+    }
 }
 
 /// Deserializes the subtitle list stored as JSON in the database (empty or invalid data means no subtitles).
@@ -106,26 +148,25 @@ mod tests {
 
     #[test]
     fn collect_basic_and_variants() {
-        let sidecars: Vec<String> = [
-            "a.mp4", "a.ass", "a.zh.ass", "a.en.srt", "a.vtt", "a.mp4.srt", "b.ass",
+        let sidecars: Vec<(String, u64)> = [
+            ("a.mp4", 0u64),
+            ("a.ass", 100),
+            ("a.zh.ass", 200),
+            ("a.en.srt", 50),
+            ("a.vtt", 60),
+            ("a.mp4.srt", 10),
+            ("b.ass", 70),
         ]
         .iter()
-        .map(|s| s.to_string())
+        .map(|(s, n)| (s.to_string(), *n))
         .collect();
-        let t = collect_subs("a.mp4", &sidecars, true);
+        let index = SidecarIndex::build(&sidecars);
+        let t = collect_subs("a.mp4", &index);
         assert_eq!(t.len(), 4);
-        assert_eq!(t[0], SubTrack { kind: "srt".into(), label: "en".into(), file: "a.en.srt".into() });
-        assert_eq!(t[1], SubTrack { kind: "vtt".into(), label: "".into(), file: "a.vtt".into() });
-        assert_eq!(t[2], SubTrack { kind: "ass".into(), label: "".into(), file: "a.ass".into() });
-        assert_eq!(t[3], SubTrack { kind: "ass".into(), label: "zh".into(), file: "a.zh.ass".into() });
-    }
-
-    #[test]
-    fn collect_respects_ass_toggle() {
-        let sidecars: Vec<String> = ["a.mp4", "a.ass", "a.srt"].iter().map(|s| s.to_string()).collect();
-        let t = collect_subs("a.mp4", &sidecars, false);
-        assert_eq!(t.len(), 1);
-        assert_eq!(t[0].kind, "srt");
+        assert_eq!(t[0], SubTrack { kind: "srt".into(), label: "en".into(), file: "a.en.srt".into(), size: 50 });
+        assert_eq!(t[1], SubTrack { kind: "vtt".into(), label: "".into(), file: "a.vtt".into(), size: 60 });
+        assert_eq!(t[2], SubTrack { kind: "ass".into(), label: "".into(), file: "a.ass".into(), size: 100 });
+        assert_eq!(t[3], SubTrack { kind: "ass".into(), label: "zh".into(), file: "a.zh.ass".into(), size: 200 });
     }
 
     #[test]

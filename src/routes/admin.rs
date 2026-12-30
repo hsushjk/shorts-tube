@@ -22,17 +22,20 @@ pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: Heade
         "port": cfg.server.port,
         "trust_proxy": cfg.server.trust_proxy,
         "extensions": cfg.media.extensions,
-        "transcode": cfg.media.transcode,
+        "thumb_width": cfg.media.thumb_width,
+        "thumb_workers": cfg.media.thumb_workers,
         "transcode_height": cfg.media.transcode_height,
-        "transcode_mode": cfg.media.transcode_mode,
-        "transcode_start": cfg.media.transcode_start,
-        "transcode_end": cfg.media.transcode_end,
         "transcode_overwrite": cfg.media.transcode_overwrite,
+        "idle_scan_start": cfg.media.idle_scan_start,
+        "idle_scan_end": cfg.media.idle_scan_end,
+        "idle_scan_enabled": cfg.media.idle_scan_enabled,
+        "log_limit": st.logs.lines.limit(),
+        "activity_limit": st.activity.lines.limit(),
         "transcode_pending": pending,
         "transcode_failed": failed,
         "tagline": cfg.branding.tagline,
         "custom_button": custom_button_json(&st),
-        "scan": st.scan.snapshot(),
+        "pipeline": st.pipeline.snapshot(),
     }))
     .into_response()
 }
@@ -53,7 +56,7 @@ pub(super) async fn api_admin_announcement(
     let text = req.text.unwrap_or_default();
     match st.db.set_setting("announcement", &text) {
         Ok(_) => Json(json!({ "ok": true, "text": text })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -73,13 +76,13 @@ pub(super) async fn api_admin_maintenance(
         return r;
     }
     if let Err(e) = st.db.set_setting("maintenance", if req.on { "1" } else { "0" }) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        return internal_error(e);
     }
     let text = match req.text {
         Some(t) => {
             let t = t.trim().to_string();
             if let Err(e) = st.db.set_setting("maintenance_text", &t) {
-                return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+                return internal_error(e);
             }
             t
         }
@@ -104,7 +107,7 @@ pub(super) async fn api_admin_registration_put(
     let v = if req.open { "1" } else { "0" };
     match st.db.set_setting("registration_open", v) {
         Ok(_) => Json(json!({ "ok": true, "registration_open": req.open })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -124,7 +127,7 @@ pub(super) async fn api_admin_splash_put(
     let v = if req.on { "1" } else { "0" };
     match st.db.set_setting("splash", v) {
         Ok(_) => Json(json!({ "ok": true, "splash": req.on })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -156,65 +159,46 @@ pub(super) async fn api_admin_user_delete(
     }
     match st.db.delete_user(req.id) {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
-#[derive(Deserialize)]
-pub(super) struct ScanQuery {
-    /// Force scan: mark entries missing and clean caches even when no files were found (suspected mount loss).
-    /// Accepts `1/true/yes/on` (commonly `?force=1` in URLs).
-    force: Option<String>,
-    /// Re-probe container and codec information for every indexed file (`?probe=1`).
-    probe: Option<String>,
-}
-
-pub(super) async fn api_scan(
-    State(st): State<Arc<AppState>>,
-    h: HeaderMap,
-    ApiQuery(q): ApiQuery<ScanQuery>,
-) -> Response {
+/// Manual trigger: the single "扫描媒体库" button starts the whole pipeline
+/// (scan -> probe -> transcode if needed -> cover -> publish).
+pub(super) async fn api_admin_scan(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
-    let force = q
-        .force
-        .as_deref()
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false);
-    let probe = q
-        .probe
-        .as_deref()
-        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false);
-    if probe && !st.scan.is_running() {
-        if let Err(e) = st.db.reset_probes() {
-            tracing::error!("重置编码探测失败: {e}");
-        }
-    }
-    transcode::pause(&st);
-    let started = st
-        .scan
-        .spawn_scan(Arc::clone(&st.config()), st.db.clone(), st.data_dir.clone(), force);
+    let started = crate::pipeline::spawn(Arc::clone(&st), false);
     if started {
-        let st2 = Arc::clone(&st);
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(300)).await;
-                if !st2.scan.is_running() {
-                    transcode::resume(&st2);
-                    break;
-                }
-            }
-        });
+        admin_activity(&st, &h, "手动触发「扫描媒体库」");
     } else {
-        transcode::resume(&st);
+        st.activity.warn(
+            current_user(&st, &h).map(|u| u.username).unwrap_or_else(|| "管理员".into()).as_str(),
+            "重复点击「扫描媒体库」：已在运行中",
+        );
     }
-    Json(json!({ "started": started })).into_response()
+    Json(json!({ "started": started, "running": st.pipeline.is_running() })).into_response()
 }
 
-pub(super) async fn api_scan_status(State(st): State<Arc<AppState>>) -> Response {
-    Json(st.scan.snapshot()).into_response()
+/// Progress snapshot for the admin page (polled while scanning).
+pub(super) async fn api_admin_scan_status(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
+    }
+    let (pending, failed) = st.db.transcode_counts().unwrap_or((0, 0));
+    let (logs, summary) = st.logs.filtered(None);
+    Json(json!({
+        "pipeline": st.pipeline.snapshot(),
+        "transcode_pending": pending,
+        "transcode_failed": failed,
+        "published": st.db.media_count_all().unwrap_or(0),
+        "logs": logs,
+        "log_summary": summary,
+        "log_limit": st.logs.lines.limit(),
+        "activity_limit": st.activity.lines.limit(),
+    }))
+    .into_response()
 }
 
 pub(super) async fn api_admin_libraries(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
@@ -243,9 +227,10 @@ pub(super) async fn api_admin_libraries(State(st): State<Arc<AppState>>, h: Head
 
 /// Writes the modified configuration back to config.toml and reloads it in memory.
 pub(super) fn persist_config(st: &AppState, cfg: &Config) -> Result<(), String> {
+    cfg.validate().map_err(|m| format!("配置校验失败: {m}"))?;
     cfg.save(&st.cfg_path).map_err(|e| format!("写入配置失败: {e}"))?;
     let reloaded = Config::load(&st.cfg_path).map_err(|e| format!("重新加载配置失败: {e}"))?;
-    *st.cfg.write().unwrap() = Arc::new(reloaded);
+    *st.cfg.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(reloaded);
     Ok(())
 }
 
@@ -264,6 +249,14 @@ pub(super) fn slugify_library_id(name: &str, existing: &[String]) -> String {
         n += 1;
     }
     candidate
+}
+
+/// Validation failures are the admin's to fix (400); everything else is a server fault.
+pub(super) fn config_fail(e: String) -> Response {
+    match e.strip_prefix("配置校验失败: ") {
+        Some(msg) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
+        None => internal_error(e),
+    }
 }
 
 #[derive(Deserialize)]
@@ -299,9 +292,9 @@ pub(super) async fn api_admin_library_add(
     let id = slugify_library_id(&name, &existing);
     cfg.libraries.push(crate::config::Library { id: id.clone(), name: name.clone(), path, allowed_users: allowed });
     if let Err(e) = persist_config(&st, &cfg) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
+        return config_fail(e);
     }
-    rescan_after_change(&st).await;
+    admin_activity(&st, &h, format!("添加媒体库「{}」", name));
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 
@@ -323,8 +316,8 @@ pub(super) async fn api_admin_library_update(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "路径不存在或不是目录" }))).into_response();
     }
     let allowed: Vec<String> = req.allowed_users.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-    // Library changes suspend conversion and scanning, then re-index from scratch.
-    stop_scan(&st.scan).await;
+    // Library changes stop the running pipeline, then re-run it from scratch.
+    stop_pipeline(&st).await;
     let mut cfg = (*st.config()).clone();
     if !cfg.libraries.iter().any(|l| l.id == id) {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
@@ -334,14 +327,26 @@ pub(super) async fn api_admin_library_update(
     }
     let lib = cfg.libraries.iter_mut().find(|l| l.id == id).unwrap();
     let path_changed = lib.path != path;
+    let old_path = lib.path.clone();
     lib.name = name;
     lib.path = path;
     lib.allowed_users = allowed;
     if let Err(e) = persist_config(&st, &cfg) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
+        return config_fail(e);
     }
-    let _ = path_changed;
-    rescan_after_change(&st).await;
+    if path_changed {
+        // Every row still points at the OLD root; leaving them behind would show dead entries in
+        // the feed (open -> 404) until the next scan happened to mark them missing. Drop the index
+        // and generated files now; the new root is re-indexed on the next scan.
+        let rows = st.db.library_media_paths(&id).unwrap_or_default();
+        if let Err(e) = st.db.delete_library_media(&id) {
+            tracing::error!("清理媒体库 {id} 的旧索引失败: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "路径已更新，但旧索引清理失败，请重新扫描" }))).into_response();
+        }
+        let data_dir = st.data_dir.clone();
+        tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &old_path, &rows)).await.ok();
+    }
+    admin_activity(&st, &h, format!("更新媒体库「{}」", id));
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -353,37 +358,50 @@ pub(super) async fn api_admin_library_delete(
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
-    transcode::pause(&st);
-    stop_scan(&st.scan).await;
+    stop_pipeline(&st).await;
     let mut cfg = (*st.config()).clone();
+    let Some(root) = cfg.libraries.iter().find(|l| l.id == id).map(|l| l.path.clone()) else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
+    };
+    let rows = st.db.library_media_paths(&id).unwrap_or_default();
     let before = cfg.libraries.len();
     cfg.libraries.retain(|l| l.id != id);
     if cfg.libraries.len() == before {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
     }
     if let Err(e) = persist_config(&st, &cfg) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
+        return config_fail(e);
     }
-    let ids = st.db.library_media_ids(&id).unwrap_or_default();
-    let removed = st.db.delete_library_media(&id).unwrap_or(0);
-    // Remove thumbnails, failure markers, and transcode cache for this library to avoid orphaned files.
-    let data_dir = st.data_dir.clone();
-    tokio::task::spawn_blocking(move || {
-        let dir = data_dir.join("thumbs");
-        let tdir = data_dir.join("transcode");
-        for mid in ids {
-            let p = dir.join(format!("{mid}.jpg"));
-            let _ = std::fs::remove_file(&p);
-            let _ = std::fs::remove_file(crate::thumbs::failed_marker(&p));
-            let t = tdir.join(format!("{mid}.mp4"));
-            let _ = std::fs::remove_file(&t);
-            let _ = std::fs::remove_file(crate::transcode::failed_marker(&t));
+    let removed = match st.db.delete_library_media(&id) {
+        Ok(n) => n,
+        Err(e) => {
+            tracing::error!("删除媒体库 {id} 的索引失败: {e}");
+            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "媒体库已从配置移除，但索引清理失败，请重试" }))).into_response();
         }
-    })
-    .await
-    .ok();
-    transcode::resume(&st);
+    };
+    // Remove covers, failure markers and transcoded copies for this library so no orphaned files
+    // are left behind (the previous code looked in a `data/transcode/` directory that is not used).
+    let data_dir = st.data_dir.clone();
+    tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &root, &rows)).await.ok();
+    admin_activity(&st, &h, format!("删除媒体库「{}」", id));
     Json(json!({ "ok": true, "removed": removed })).into_response()
+}
+
+/// Deletes generated artifacts for media rows: cover thumbnail, failure markers, and — when the
+/// entry is a transcoded copy — the converted file and its failed marker.
+fn cleanup_media_files(data_dir: &StdPath, root: &str, rows: &[(i64, String, String)]) {
+    let thumbs = data_dir.join("thumbs");
+    for (id, folder, rel) in rows {
+        let p = thumbs.join(format!("{id}.jpg"));
+        let _ = std::fs::remove_file(&p);
+        let _ = std::fs::remove_file(crate::thumbs::failed_marker(&p));
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if name.contains(".transcoded") {
+            let src = StdPath::new(root).join(folder).join(name);
+            let _ = std::fs::remove_file(&src);
+            let _ = std::fs::remove_file(crate::transcode::failed_marker(&src));
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -419,11 +437,14 @@ pub(super) async fn api_admin_user_create(
     }
     let hash = match auth::hash_password(&req.password) {
         Ok(h) => h,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return internal_error(e),
     };
     match st.db.create_user(&username, &hash, role) {
-        Ok(id) => Json(json!({ "ok": true, "id": id })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Ok(id) => {
+            admin_activity(&st, &h, format!("创建成员「{}」", username));
+            Json(json!({ "ok": true, "id": id })).into_response()
+        }
+        Err(e) => internal_error(e),
     }
 }
 
@@ -450,14 +471,15 @@ pub(super) async fn api_admin_user_password(
     }
     let hash = match auth::hash_password(&req.password) {
         Ok(h) => h,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return internal_error(e),
     };
     if let Err(e) = st.db.set_user_password(req.id, &hash) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+        return internal_error(e);
     }
     if req.id != me.id {
         let _ = st.db.delete_user_sessions(req.id);
     }
+    admin_activity(&st, &h, format!("重置成员密码（用户 {}）", req.id));
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -470,17 +492,19 @@ pub(super) struct ServerReq {
     #[serde(default)]
     extensions: Option<Vec<String>>,
     #[serde(default)]
-    transcode: Option<bool>,
+    thumb_width: Option<u32>,
+    #[serde(default)]
+    thumb_workers: Option<u32>,
     #[serde(default)]
     transcode_height: Option<u32>,
     #[serde(default)]
-    transcode_mode: Option<String>,
-    #[serde(default)]
-    transcode_start: Option<String>,
-    #[serde(default)]
-    transcode_end: Option<String>,
-    #[serde(default)]
     transcode_overwrite: Option<bool>,
+    #[serde(default)]
+    idle_scan_start: Option<String>,
+    #[serde(default)]
+    idle_scan_end: Option<String>,
+    #[serde(default)]
+    idle_scan_enabled: Option<bool>,
 }
 
 pub(super) async fn api_admin_server_put(
@@ -521,18 +545,28 @@ pub(super) async fn api_admin_server_put(
         }
         extensions = Some(out);
     }
-    if let Some(h) = req.transcode_height {
-        if !(144..=2160).contains(&h) {
+    if let Some(w) = req.thumb_width {
+        if !(120..=1920).contains(&w) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缩略图宽度需在 120-1920 之间" }))).into_response();
+        }
+    }
+    if let Some(wk) = req.thumb_workers {
+        if !(1..=8).contains(&wk) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "缩略图并发数需在 1-8 之间" }))).into_response();
+        }
+    }
+    if let Some(hgt) = req.transcode_height {
+        if !(144..=2160).contains(&hgt) {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "转码高度需在 144-2160 之间" }))).into_response();
         }
     }
-    if let Some(mode) = &req.transcode_mode {
-        if mode != "immediate" && mode != "idle" {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "转码模式不合法" }))).into_response();
+    if let Some(sv) = req.idle_scan_start.as_ref() {
+        if !crate::transcode::valid_hhmm(sv) {
+            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "时间需为 HH:MM 格式" }))).into_response();
         }
     }
-    for t in [&req.transcode_start, &req.transcode_end].into_iter().flatten() {
-        if !crate::transcode::valid_hhmm(t) {
+    if let Some(ev) = req.idle_scan_end.as_ref() {
+        if !crate::transcode::valid_hhmm(ev) {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "时间需为 HH:MM 格式" }))).into_response();
         }
     }
@@ -548,34 +582,33 @@ pub(super) async fn api_admin_server_put(
         reindex = true;
         cfg.media.extensions = v;
     }
-    if let Some(v) = req.transcode {
-        reindex = true;
-        cfg.media.transcode = v;
+    if let Some(v) = req.thumb_width {
+        cfg.media.thumb_width = v;
+    }
+    if let Some(v) = req.thumb_workers {
+        cfg.media.thumb_workers = v as usize;
     }
     if let Some(v) = req.transcode_height {
         cfg.media.transcode_height = v;
     }
-    if let Some(v) = req.transcode_mode {
-        reindex = true;
-        cfg.media.transcode_mode = v;
-    }
-    if let Some(v) = req.transcode_start {
-        cfg.media.transcode_start = v;
-    }
-    if let Some(v) = req.transcode_end {
-        cfg.media.transcode_end = v;
-    }
     if let Some(v) = req.transcode_overwrite {
-        reindex = true;
         cfg.media.transcode_overwrite = v;
     }
+    if let Some(v) = req.idle_scan_start {
+        cfg.media.idle_scan_start = v;
+    }
+    if let Some(v) = req.idle_scan_end {
+        cfg.media.idle_scan_end = v;
+    }
+    if let Some(v) = req.idle_scan_enabled {
+        cfg.media.idle_scan_enabled = v;
+    }
+    let _ = reindex;
     if let Err(e) = persist_config(&st, &cfg) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
+        return config_fail(e);
     }
-    if reindex {
-        // Extension, transcode, or target changes move files between the ready and pending indexes.
-        rescan_after_change(&st).await;
-    }
+    admin_activity(&st, &h, "修改服务器/媒体设置");
+    let _ = reindex;
     Json(json!({ "ok": true, "restart_required": restart_required })).into_response()
 }
 
@@ -583,6 +616,7 @@ pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, h: Header
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
+    admin_activity(&st, &h, "重启服务");
     let exe = std::env::current_exe();
     let cfg = std::fs::canonicalize(&st.cfg_path).unwrap_or_else(|_| st.cfg_path.clone());
     std::thread::spawn(move || {
@@ -606,9 +640,13 @@ pub(super) async fn api_admin_shutdown(State(st): State<Arc<AppState>>, h: Heade
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
+    admin_activity(&st, &h, "关闭服务");
+    // SIGTERM so the graceful-shutdown path runs (WAL checkpoint, pipeline stop)
+    // rather than signalling a group and killing ffmpeg children abruptly.
     std::thread::spawn(|| {
         std::thread::sleep(std::time::Duration::from_millis(400));
-        std::process::exit(0);
+        let pid = std::process::id();
+        let _ = std::process::Command::new("kill").arg("-TERM").arg(pid.to_string()).spawn();
     });
     Json(json!({ "ok": true, "stopping": true })).into_response()
 }
@@ -619,7 +657,7 @@ pub(super) async fn api_admin_users(State(st): State<Arc<AppState>>, h: HeaderMa
     }
     match st.db.list_users() {
         Ok(users) => Json(json!({ "users": users })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -644,8 +682,11 @@ pub(super) async fn api_admin_set_role(State(st): State<Arc<AppState>>, h: Heade
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "用户不存在" }))).into_response();
     }
     match st.db.set_user_role(req.id, &req.role) {
-        Ok(_) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Ok(_) => {
+            admin_activity(&st, &h, format!("修改成员角色（用户 {} → {}）", req.id, req.role));
+            Json(json!({ "ok": true })).into_response()
+        }
+        Err(e) => internal_error(e),
     }
 }
 
@@ -698,7 +739,7 @@ pub(super) async fn api_admin_custom_button_put(
     ];
     for (k, v) in pairs {
         if let Err(e) = st.db.set_setting(k, &v) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            return internal_error(e);
         }
     }
     Json(json!({ "ok": true, "custom_button": custom_button_json(&st) })).into_response()
@@ -726,7 +767,7 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
     let (transcode_pending, transcode_failed) = st.db.transcode_counts().unwrap_or((0, 0));
     Json(json!({
         "libraries": libs,
-        "scan": st.scan.snapshot(),
+        "pipeline": st.pipeline.snapshot(),
         "version": env!("CARGO_PKG_VERSION"),
         "host": cfg.server.host,
         "port": cfg.server.port,
@@ -736,6 +777,7 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
         "user_total": user_total,
         "transcode_pending": transcode_pending,
         "transcode_failed": transcode_failed,
+        "pending_pipeline": st.db.pending_pipeline_count().unwrap_or(0),
         "online": online_count(&st),
     }))
         .into_response()
@@ -748,39 +790,112 @@ pub(super) async fn api_admin_thumbnails_status(
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
-    let pending = match st.db.pending_thumb_count() {
-        Ok(count) => count,
-        Err(e) => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response();
-        }
-    };
+    let cover_candidates = st.db.cover_candidate_count().unwrap_or(0);
     let active = match st.thumb_inflight.lock() {
         Ok(inflight) => inflight.len(),
         Err(e) => {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": format!("读取封面任务状态失败: {e}") })),
+                Json(json!({ "error": format!("读取封面状态失败: {e}") })),
             )
                 .into_response();
         }
     };
-    Json(json!({ "pending": pending, "active": active })).into_response()
+    Json(json!({ "pending": cover_candidates, "active": active })).into_response()
 }
 
-/// Clears failure marks on queued conversions so the worker picks them up again on its next pass.
-pub(super) async fn api_admin_transcode_retry(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+#[derive(Deserialize)]
+pub(super) struct LogQuery {
+    level: Option<String>,
+}
+
+fn log_level_param(q: &LogQuery) -> Option<&str> {
+    q.level.as_deref().filter(|v| *v == "info" || *v == "warn" || *v == "error")
+}
+
+/// In-memory pipeline log (ring buffer, default 500 records, oldest dropped first).
+pub(super) async fn api_admin_logs(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+    ApiQuery(q): ApiQuery<LogQuery>,
+) -> Response {
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
-    match st.db.reset_transcode_failures() {
-        Ok(n) => {
-            let (pending, failed) = st.db.transcode_counts().unwrap_or((0, 0));
-            Json(json!({ "ok": true, "retried": n, "pending": pending, "failed": failed })).into_response()
-        }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+    let (logs, summary) = st.logs.filtered(log_level_param(&q));
+    Json(json!({
+        "logs": logs,
+        "summary": summary,
+        "limit": st.logs.lines.limit(),
+    }))
+    .into_response()
+}
+
+pub(super) async fn api_admin_logs_clear(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
     }
+    st.logs.lines.clear();
+    *st.logs.summary.lock().unwrap() = crate::logs::PipelineLogSummary::default();
+    Json(json!({ "ok": true, "remaining": st.logs.lines.len() })).into_response()
+}
+
+/// In-memory activity feed (logins, playback, favorites, admin operations; default 500 records).
+pub(super) async fn api_admin_activity(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+    ApiQuery(q): ApiQuery<LogQuery>,
+) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
+    }
+    let entries = st.activity.filtered(log_level_param(&q));
+    Json(json!({
+        "activity": entries,
+        "limit": st.activity.lines.limit(),
+    }))
+    .into_response()
+}
+
+pub(super) async fn api_admin_activity_clear(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
+    }
+    st.activity.lines.clear();
+    Json(json!({ "ok": true })).into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct LogLimitReq {
+    /// New ring buffer size (1-5000).
+    limit: usize,
+    /// "logs" (default) sets the media-library task log; "activity" sets the activity feed.
+    #[serde(default)]
+    target: Option<String>,
+}
+
+pub(super) async fn api_admin_log_limit(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+    ApiJson(req): ApiJson<LogLimitReq>,
+) -> Response {
+    if let Err(r) = require_admin(&st, &h) {
+        return r;
+    }
+    if !(1..=5000).contains(&req.limit) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "日志条数需在 1-5000 之间" }))).into_response();
+    }
+    match req.target.as_deref() {
+        Some("activity") => st.activity.lines.set_limit(req.limit),
+        _ => st.logs.lines.set_limit(req.limit),
+    }
+    Json(json!({ "ok": true, "limit": req.limit, "log_limit": st.logs.lines.limit(), "activity_limit": st.activity.lines.limit() })).into_response()
+}
+
+/// Record an admin action in the activity feed (who + what).
+pub(super) fn admin_activity(st: &AppState, h: &HeaderMap, msg: impl Into<String>) {
+    let who = current_user(st, h)
+        .map(|u| u.username)
+        .unwrap_or_else(|| "管理员".to_string());
+    st.activity.info(&who, msg);
 }

@@ -167,7 +167,7 @@ pub(super) async fn api_admin_branding_put(
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "名称过长（最多 40 字）" }))).into_response();
         }
         if let Err(e) = st.db.set_setting("brand_name", &name) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            return internal_error(e);
         }
     }
     if let Some(tagline) = req.tagline {
@@ -178,7 +178,7 @@ pub(super) async fn api_admin_branding_put(
         let mut cfg = (*st.config()).clone();
         cfg.branding.tagline = tagline;
         if let Err(e) = persist_config(&st, &cfg) {
-            return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response();
+            return internal_error(e);
         }
     }
     if let Some(data_url) = req.logo_data_url {
@@ -219,7 +219,7 @@ pub(super) async fn api_admin_branding_put(
                 let _ = st.db.set_setting("brand_version", &v);
             }
             Ok(Err(e)) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
-            Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+            Err(e) => return internal_error(e),
         }
     }
     let b = effective_brand(&st);
@@ -234,7 +234,7 @@ pub(super) async fn api_admin_branding_reset(State(st): State<Arc<AppState>>, h:
     let dir = st.data_dir.join("brand");
     if dir.exists() {
         if let Err(e) = tokio::fs::remove_dir_all(&dir).await {
-            return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
+            return internal_error(e);
         }
     }
     let _ = st.db.set_setting("brand_version", "");

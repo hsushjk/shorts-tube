@@ -26,9 +26,8 @@ tagline = ""
 logo = ""
 # Optional explicit favicon/PWA icon URL. Empty uses the built-in icon.
 icon = ""
-# The theme accent color was removed; the interface uses monochrome styling only and
-# legacy accent fields are ignored. Announcements, maintenance text, custom button, and
-# open-registration settings live in the database and are edited in the admin page.
+# Announcements, maintenance text, custom button, and open-registration settings live in the
+# database and are edited in the admin page.
 
 # ---- Media libraries ----
 # Libraries are normally added from the admin page (管理服务器 -> 媒体库) and are written to
@@ -53,33 +52,24 @@ icon = ""
 
 [media]
 # Video extensions included in scanning (browser-playable containers plus common containers
-# that can be transcoded). Also editable in the admin page ("Libraries" tab, next to the
-# scan controls).
+# that can be transcoded). Also editable in the admin page ("Libraries" tab).
 extensions = ["mp4", "m4v", "webm", "mov", "mkv", "avi", "flv", "ts", "m2ts", "mpg", "mpeg", "wmv"]
-# Thumbnail width in pixels.
+# Thumbnail width in pixels (also editable in the admin page, "Libraries" tab).
 thumb_width = 480
-# Background thumbnail worker threads; 0 disables warm-up and generates all covers on demand.
+# Number of concurrent ffmpeg cover-generation workers (1-8, also editable in the admin page).
 thumb_workers = 2
-# Probe same-name .ass danmaku sidecars (.srt and .vtt subtitles are always collected).
-ass_enabled = true
-# Pre-transcoding queue (disabled by default). A scan routes each file by container and probed
-# codec: playable files enter the catalogue immediately, everything else (mkv/avi/..., HEVC in
-# mp4, AC-3 audio, ...) waits in a queue and stays hidden until converted to H.264/AAC MP4 by a
-# single background worker. Requires ffmpeg with libx264 and aac; list the extra containers in
-# extensions above. Files not probed yet are judged by container only. Also editable in the
-# admin page ("Libraries" tab).
-transcode = false
-# Maximum output height in pixels; aspect ratio is preserved and smaller videos are not
-# upscaled. Also editable in the admin page.
+# Mandatory pre-processing: every scanned video is probed, transcoded if the browser cannot
+# play it, and given a cover before it is published to the feed. This cannot be disabled.
+# Output height in pixels; smaller videos are not upscaled. Also editable in the admin page.
 transcode_height = 720
-# When to convert queued files: "idle" only inside the window below, "immediate" right after a
-# scan. Also editable in the admin page.
-transcode_mode = "idle"
-# Idle window in local time (HH:MM). A start later than the end wraps over midnight, so
-# 23:00 to 06:00 is valid. Ignored when transcode_mode is "immediate".
-transcode_start = "02:00"
-transcode_end = "06:00"
-# false keeps the original file next to a "<name>.transcoded.mp4" copy (the original is hidden
-# from the catalogue); true replaces or deletes the original after conversion. Also editable in
-# the admin page.
+# false writes a "<name>.transcoded.mp4" copy next to the source and hides the original;
+# true replaces or deletes the original after conversion. Also editable in the admin page.
 transcode_overwrite = false
+# Passive automatic scan: when enabled, inside the window below and while nobody (signed-in
+# users and anonymous visitors) is online, the server runs the same scan pipeline as the
+# admin page's "Scan library" button. Enabled by default; can be turned off in the admin page.
+idle_scan_enabled = true
+# Automatic scan window in server local time (HH:MM). A start later than the end wraps over
+# midnight. Ignored when idle_scan_enabled is false.
+idle_scan_start = "02:00"
+idle_scan_end = "06:00"

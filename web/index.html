@@ -40,6 +40,8 @@
       </button>
     </header>
 
+    <div class="automation-bar" id="automationBar" hidden></div>
+
     <div class="drawer" id="drawer" hidden>
       <div class="drawer-list" id="drawerList"></div>
     </div>
@@ -86,6 +88,10 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" /></svg>
         </button>
         <h2 class="subbar-title" data-i18n="管理服务器">管理服务器</h2>
+        <div class="subbar-tools admin-tools">
+          <span class="unsaved-pill" id="adminUnsaved" hidden data-i18n="未保存">未保存</span>
+          <button class="subbar-save" id="adminSaveBtn" data-i18n="保存">保存</button>
+        </div>
       </div>
       <div class="admin-body" id="adminBody"></div>
     </section>

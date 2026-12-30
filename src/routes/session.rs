@@ -58,30 +58,36 @@ pub(super) fn custom_button_json(st: &AppState) -> serde_json::Value {
 }
 
 pub(super) fn online_count(st: &AppState) -> usize {
-    let now = chrono::Utc::now().timestamp();
-    st.presence
-        .lock()
-        .map(|m| m.values().filter(|t| now - **t <= 60).count())
-        .unwrap_or(0)
+    presence::online_count(st)
 }
 
-/// Presence heartbeat: counted per signed-in user (multiple tabs count once).
-/// Anonymous requests are not recorded, preventing inflation or forgery of the online count.
-pub(super) async fn api_presence(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    let now = chrono::Utc::now().timestamp();
-    match current_user(&st, &h) {
-        Some(user) => {
-            if let Ok(mut map) = st.presence.lock() {
-                map.retain(|_, t| now - *t <= 300);
-                let key = format!("u{}", user.id);
-                if map.len() < 4096 || map.contains_key(&key) {
-                    map.insert(key, now);
-                }
-            }
-            Json(json!({ "ok": true, "online": online_count(&st) })).into_response()
-        }
-        None => Json(json!({ "ok": false, "online": online_count(&st) })).into_response(),
-    }
+/// Presence heartbeat from every open page, signed in or anonymous. The browser sends a stable
+/// random `sid` (Kokona-Radio style) so visitors behind the same IP still count separately; the
+/// client address is used as a fallback when no sid is present. Returns the online count and, when
+/// the automatic pipeline is running, a message for the "automation in progress" notice.
+pub(super) async fn api_presence(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    ApiJson(req): ApiJson<presence::PresenceReq>,
+) -> Response {
+    let ip = client_ip(&st, &h, addr);
+    let online = presence::touch(&st, req.sid.as_deref(), &ip);
+    let busy = pipeline::busy_message(&st);
+    Json(json!({ "ok": true, "online": online, "automation": busy })).into_response()
+}
+
+/// Public pipeline status used by the client to show the "automation in progress" notice.
+pub(super) async fn api_pipeline(State(st): State<Arc<AppState>>) -> Response {
+    let p = st.pipeline.snapshot();
+    Json(json!({
+        "running": p.running,
+        "auto": p.auto,
+        "phase": p.phase,
+        "message": p.message,
+        "pending_left": p.pending_left,
+    }))
+    .into_response()
 }
 
 pub(super) async fn api_me(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
@@ -149,13 +155,22 @@ pub(super) async fn api_login(
         return too_many_requests();
     }
     match auth::login(&st.db, &req.username, &req.password) {
-        Ok((user, token)) => (
-            StatusCode::OK,
-            [(header::SET_COOKIE, session_cookie(&token))],
-            Json(json!({ "user": UserDto::from(&user) })),
-        )
-            .into_response(),
-        Err(e) => (StatusCode::UNAUTHORIZED, Json(json!({ "error": e.to_string() }))).into_response(),
+        Ok((user, token)) => {
+            st.activity.info(&user.username, "登录");
+            (
+                StatusCode::OK,
+                [(header::SET_COOKIE, session_cookie(&token))],
+                Json(json!({ "user": UserDto::from(&user) })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            st.activity.warn(
+                &req.username,
+                format!("登录失败：{}", e),
+            );
+            (StatusCode::UNAUTHORIZED, Json(json!({ "error": e.to_string() }))).into_response()
+        }
     }
 }
 
@@ -175,12 +190,15 @@ pub(super) async fn api_register(
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "当前未开放注册" }))).into_response();
     }
     match auth::register(&st.db, &req.username, &req.password) {
-        Ok((user, token)) => (
-            StatusCode::OK,
-            [(header::SET_COOKIE, session_cookie(&token))],
-            Json(json!({ "user": UserDto::from(&user) })),
-        )
-            .into_response(),
+        Ok((user, token)) => {
+            st.activity.info(&user.username, "注册并登录");
+            (
+                StatusCode::OK,
+                [(header::SET_COOKIE, session_cookie(&token))],
+                Json(json!({ "user": UserDto::from(&user) })),
+            )
+                .into_response()
+        }
         Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": e.to_string() }))).into_response(),
     }
 }
@@ -213,14 +231,15 @@ pub(super) async fn api_change_password(
     }
     let new_hash = match auth::hash_password(&req.new_password) {
         Ok(h) => h,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response(),
+        Err(e) => return internal_error(e),
     };
     if let Err(e) = st.db.set_user_password(user.id, &new_hash) {
-        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e.to_string() }))).into_response();
+        return internal_error(e);
     }
     if let Some(token) = current_token(&h) {
         let _ = st.db.delete_other_sessions(user.id, &token);
     }
+    st.activity.info(&user.username, "修改密码");
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -235,6 +254,9 @@ pub(super) fn current_token(h: &HeaderMap) -> Option<String> {
 }
 
 pub(super) async fn api_logout(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if let Some(u) = current_user(&st, &h) {
+        st.activity.info(&u.username, "退出登录");
+    }
     let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok());
     if let Some(tok) = auth::session_token(cookie) {
         let _ = st.db.delete_session(&tok);
@@ -274,6 +296,6 @@ pub(super) async fn api_prefs_put(
     let text = body.to_string();
     match st.db.set_user_prefs(user.id, &text) {
         Ok(_) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }

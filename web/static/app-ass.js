@@ -86,16 +86,25 @@ function attachDanmaku(card, vid, mediaId, track = 0) {
   dmCards.add({ card, vid, layer, mediaId, track, ev: null, fetched: false, spawnIdx: 0, items: [], lastT: -1, laneBusy: new Map() });
 }
 
+const assFailAt = new Map(); // key -> timestamp of last failed fetch; retry after 30s
+
 async function fetchAss(mediaId, track = 0) {
   const key = track ? `${mediaId}:${track}` : `${mediaId}`;
   if (assCache.has(key)) return assCache.get(key);
+  const failed = assFailAt.get(key);
+  if (failed && Date.now() - failed < 30000) return null;
   let parsed = null;
   try {
     const url = track ? `/api/ass/${mediaId}?track=${track}` : `/api/ass/${mediaId}`;
     const r = await fetch(url, { credentials: "same-origin" });
     if (r.ok) parsed = parseAss(await r.text());
   } catch { /* no danmaku or network error: fail silently */ }
-  assCache.set(key, parsed);
+  if (parsed) {
+    assCache.set(key, parsed);
+    assFailAt.delete(key);
+  } else {
+    assFailAt.set(key, Date.now()); // transient failure (e.g. the request lost a race): allow a retry later
+  }
   return parsed;
 }
 
@@ -105,6 +114,24 @@ function dmAnchorCss(an) {
     case 2: case 1: case 3: return " translate(-50%, -100%)";
     default: return " translate(-50%, -50%)";
   }
+}
+
+function dmSafeBottom(s, H) {
+  // The bottom info block (category chip + title) is a safe area: video may
+  // extend behind it, but danmaku must stay above it.
+  const now = performance.now ? performance.now() : Date.now();
+  if (s.safeH === H && s.safeAt != null && now - s.safeAt < 600) return s.safeBottom || 0;
+  s.safeH = H;
+  s.safeAt = now;
+  let safe = 26; // progress bar (1.4rem) + breathing room
+  const info = s.card.querySelector(".card-info");
+  if (info) {
+    const cr = s.card.getBoundingClientRect();
+    const ir = info.getBoundingClientRect();
+    if (ir.height > 0) safe = Math.max(safe, cr.bottom - ir.top + 8);
+  }
+  s.safeBottom = Math.max(0, Math.min(safe, H - 60));
+  return s.safeBottom;
 }
 
 function dmSpawn(s, e, t) {
@@ -122,15 +149,25 @@ function dmSpawn(s, e, t) {
 
   // Lane allocation: at most one comment per row within a short interval to avoid overlap.
   const laneH = Math.max(fs * 1.45, 16);
-  const maxLanes = Math.max(1, Math.floor(H / laneH) - 1);
+  const maxY = Math.max(laneH, H - dmSafeBottom(s, H));
+  const maxLanes = Math.max(1, Math.floor(maxY / laneH) - 1);
   let laneY = null;
   if (e.move) {
     let lane = Math.round((e.move.y1 * sy) / laneH);
     if (!isFinite(lane) || lane < 0) lane = 0;
-    let guard = 0;
-    while ((s.laneBusy.get(lane) || 0) > t && guard++ < maxLanes) lane = (lane + 1) % maxLanes;
+    // Rescale the source row proportionally into the rows that remain above the
+    // safe area, then take the nearest free row (alternating up/down) so crowded
+    // comments stack instead of overlapping.
+    const fullLanes = Math.max(2, Math.round(H / laneH));
+    if (lane > fullLanes - 1) lane = fullLanes - 1;
+    lane = Math.round((lane * (maxLanes - 1)) / (fullLanes - 1));
+    const want = lane;
+    for (let d = 0; d < maxLanes; d++) {
+      const cand = d % 2 === 0 ? want - d / 2 : want + (d + 1) / 2;
+      if (cand >= 0 && cand < maxLanes && (s.laneBusy.get(cand) || 0) <= t) { lane = cand; break; }
+    }
     s.laneBusy.set(lane, t + 1.15);
-    laneY = Math.min(H - laneH, lane * laneH);
+    laneY = Math.min(maxY - laneH, lane * laneH);
   }
 
   s.layer.appendChild(el);
@@ -138,6 +175,12 @@ function dmSpawn(s, e, t) {
 }
 
 function dmTick() {
+  // Schedule the next frame first: every early return below (hidden tab, no danmaku card) must
+  // not kill the loop, otherwise danmaku stops for good after the first empty frame.
+  requestAnimationFrame(dmTick);
+  // Skip entirely while the tab is hidden or no card has danmaku attached: the old loop burned
+  // 60fps of CPU in the background on every open tab.
+  if (document.visibilityState === "hidden" || dmCards.size === 0) return;
   for (const s of dmCards) {
     if (!s.card.isConnected) {
       s.items.forEach((it) => it.el.remove());
@@ -150,9 +193,19 @@ function dmTick() {
     }
     if (!s.fetched && !s.vid.paused && s.vid.readyState >= 2) {
       s.fetched = true;
-      fetchAss(s.mediaId, s.track).then((ev) => { s.ev = ev; });
+      fetchAss(s.mediaId, s.track).then((ev) => { s.ev = ev; if (!ev) s.fetched = false; });
     }
-    if (!s.ev || !s.ev.events || !s.ev.events.length || s.vid.paused) continue;
+    if (!s.ev || !s.ev.events || !s.ev.events.length) continue;
+    if (s.vid.paused) {
+      // Paused cards keep their .dm-el nodes forever otherwise: the infinite feed would leak a
+      // layer's worth of DOM for every video the user skimmed past.
+      if (s.items.length) {
+        s.items.forEach((it) => it.el.remove());
+        s.items = [];
+        s.lastT = -1;
+      }
+      continue;
+    }
     const t = s.vid.currentTime;
     if (Math.abs(t - s.lastT) > 1.2) {
       s.items.forEach((it) => it.el.remove());
@@ -170,6 +223,8 @@ function dmTick() {
       if (t < e.end && s.items.length < 60) dmSpawn(s, e, t);
     }
     const W = s.layer.clientWidth, H = s.layer.clientHeight;
+    const safeBottom = dmSafeBottom(s, H);
+    const maxY = Math.max(20, H - safeBottom);
     const sx = W / (s.ev.playResX || 1920);
     const sy = H / (s.ev.playResY || 1080);
     for (let i = s.items.length - 1; i >= 0; i--) {
@@ -187,15 +242,18 @@ function dmTick() {
         it.el.style.transform = `translate(${(W / 2).toFixed(0)}px, ${(8 + lane * fs * 1.35).toFixed(1)}px) translate(-50%, 0)`;
       } else if (e.an === 2 || e.an === 1 || e.an === 3 || e.style.includes("bot")) {
         const lane = (it.start | 0) % 3;
-        it.el.style.transform = `translate(${(W / 2).toFixed(0)}px, ${(H - 10 - lane * fs * 1.35).toFixed(1)}px) translate(-50%, -100%)`;
+        // Stack bottom-anchored comments upwards from the safe-area boundary.
+        const by = Math.max(fs * 1.2, maxY - lane * fs * 1.35);
+        it.el.style.transform = `translate(${(W / 2).toFixed(0)}px, ${by.toFixed(1)}px) translate(-50%, -100%)`;
       } else {
         if (!it.w) it.w = it.el.offsetWidth || 200;
         const x = W - (W + it.w) * p;
-        const lane = (it.start | 0) % 6;
+        const maxLane = Math.max(1, Math.floor((maxY - 6) / (fs * 1.35)));
+        const lane = (it.start | 0) % maxLane;
         it.el.style.transform = `translate(${x.toFixed(1)}px, ${(6 + lane * fs * 1.35).toFixed(1)}px)`;
       }
     }
   }
-  requestAnimationFrame(dmTick);
+  // (next frame was scheduled at the top)
 }
 requestAnimationFrame(dmTick);

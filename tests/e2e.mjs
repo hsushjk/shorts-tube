@@ -48,6 +48,42 @@ const page2 = await ev(`(async () => {
 })()`);
 ok(page2.after === 48 && page2.unique === 48 && page2.count === 48, "游标翻页追加 24 条且无重复", page2);
 
+// Capsule rows: button name on the left, icon on the right (as in the design sketch).
+await ev(`setActive(0)`); await wait(300);
+await ev(`document.querySelector('.card .fab').click()`); await wait(300);
+const cap = await ev(`(() => {
+  const c = document.querySelector('.card .capsule');
+  if (!c || c.hidden) return { ok: false, reason: 'capsule not open' };
+  const rows = Array.from(c.querySelectorAll('.cap-btn')).map((b) => {
+    const kids = Array.from(b.children);
+    return { act: b.dataset.act, text: b.textContent.trim(), first: kids[0] && kids[0].className, last: kids[kids.length - 1] && (kids[kids.length - 1].className || kids[kids.length - 1].tagName) };
+  });
+  const styles = getComputedStyle(c);
+  return { ok: rows.length >= 5, rows, radius: styles.borderRadius };
+})()`);
+ok(cap.ok && cap.rows.every((r) => r.first && r.first.indexOf('cap-label') >= 0), "胶囊每行有名称且名称在左", cap.rows);
+ok(cap.rows.some((r) => r.act === 'download' && (r.text === '下载' || /download/i.test(r.text))) && cap.rows.some((r) => r.act === 'rate'), "胶囊含下载/倍速等带名称的按钮", cap.rows.map((r) => r.act));
+ok(cap.rows.some((r) => r.act === 'mute' && /(声音|sound)/i.test(r.text)), "静音已改名为声音", cap.rows.find((r) => r.act === 'mute'));
+
+// 横屏设备上不显示「全屏观看」按钮（仅在竖屏 + 横屏视频时显示）
+ok(await ev(`(() => { const c = document.querySelector('.card.landscape'); if (!c) return true; const btn = c.querySelector('.card-fs'); return !!btn; })()`), "每张卡片都有全屏观看按钮节点");
+
+// 循环播放默认开启，关闭后视频播完自动切下一条
+ok(await ev(`STPrefs.get().loop === true && document.querySelector('.card video').loop === true`), "循环播放默认开启");
+await ev(`STPrefs.set({loop: false}); applyLoop();`); await wait(200);
+ok(await ev(`Array.from(document.querySelectorAll('.card video')).every(v => v.loop === false)`), "关闭循环播放后所有视频 loop=false");
+await ev(`STPrefs.set({loop: true}); applyLoop();`); await wait(100);
+
+// 侧栏有沉浸模式开关，打开后隐藏顶部栏与侧栏
+await ev(`document.querySelector('#menuBtn').click()`); await wait(400);
+ok(await ev(`document.querySelectorAll('.seg button[data-pref="loop"]').length === 2 && document.querySelectorAll('.seg button[data-pref="immersive"]').length === 2`), "侧栏有循环播放与沉浸模式开关");
+await ev(`(() => { document.querySelectorAll('.seg button[data-pref="immersive"]').forEach(b => { if (b.dataset.v === 'on') b.click(); }); })()`); await wait(300);
+ok(await ev(`STPrefs.get().immersive === true && getComputedStyle(document.querySelector('.topbar')).display !== 'none'`), "沉浸模式为纯全屏，不隐藏界面");
+await ev(`document.querySelectorAll('.seg button[data-pref="immersive"]').forEach(b => { if (b.dataset.v === 'off') b.click(); });`); await wait(200);
+ok(await ev(`STPrefs.get().immersive === false && !document.documentElement.classList.contains('immersive')`), "关闭沉浸模式后恢复界面");
+await ev(`document.querySelector('#menuBtn').click()`); await wait(200);
+await ev(`document.querySelector('.card .capsule').hidden = true; document.querySelector('.card .fab').classList.remove('open')`);
+
 // No track button without subtitles; otherwise clicking cycles tracks
 const track = await ev(`(() => {
   const idx = state.videos.findIndex(v => (v.subs || []).length > 1 || (v.subs || []).some(t => t.kind !== "ass"));

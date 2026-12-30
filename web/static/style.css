@@ -393,10 +393,12 @@ svg.dot { stroke: none; fill: currentColor; }
   bottom: 8.5rem;
   display: flex;
   flex-direction: column;
-  gap: 0.3rem;
-  padding: 0.4rem;
+  align-items: stretch;
+  gap: 0.15rem;
+  min-width: 7.6rem;
+  padding: 0.45rem 0.35rem;
   border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: var(--pill);
+  border-radius: 1.05rem;
   background: rgba(12, 12, 14, 0.55);
   backdrop-filter: blur(10px);
   transform-origin: bottom center;
@@ -409,22 +411,29 @@ svg.dot { stroke: none; fill: currentColor; }
 }
 
 .cap-btn {
-  width: 2.6rem;
-  height: 2.6rem;
-  display: grid;
-  place-items: center;
-  padding: 0;
+  width: 100%;
+  height: 2.35rem;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  padding: 0 0.55rem 0 0.75rem;
   border: 0;
-  border-radius: 50%;
+  border-radius: var(--pill);
   background: transparent;
   color: #fff;
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0;
+  white-space: nowrap;
 }
-.cap-btn svg { width: 1.2rem; height: 1.2rem; }
+.cap-btn svg { width: 1.15rem; height: 1.15rem; flex: 0 0 auto; }
+.cap-btn .cap-label { font-size: 0.75rem; font-weight: 500; line-height: 1; flex: 1 1 auto; text-align: left; }
+.cap-btn .cap-ico { display: inline-flex; align-items: center; }
 .cap-btn.on { background: rgba(255, 255, 255, 0.92); color: #101114; }
 .cap-btn.rate { font-variant-numeric: tabular-nums; }
+.cap-btn .cap-rate-val { min-width: 1.4rem; text-align: right; font-weight: 700; }
 
 /* Debug overlay */
 .dbg {
@@ -1058,7 +1067,19 @@ svg.dot { stroke: none; fill: currentColor; }
 }
 .adm-lib-row:last-child { border-bottom: 0; }
 .adm-lib-row .lib-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 0.12rem; }
-.adm-lib-row .lib-name { font-weight: 600; }
+.adm-lib-row .lib-name { font-weight: 600; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem; }
+.lib-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: var(--pill);
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .adm-lib-row .lib-path { color: var(--text-faint); font-size: 0.75rem; overflow-wrap: anywhere; }
 .adm-lib-row .lib-meta { color: var(--text-dim); font-size: 0.75rem; }
 .adm-lib-row .lib-acts { flex: 0 0 auto; display: flex; gap: 0.3rem; }
@@ -1432,3 +1453,135 @@ svg.dot { stroke: none; fill: currentColor; }
 .time-row .field { max-width: 8.5rem; }
 .time-sep { color: var(--text-dim); font-size: .8125rem; }
 .tc-row { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
+
+/* ---------------- Automation notice ---------------- */
+.automation-bar {
+  position: fixed;
+  top: 0.6rem;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 88vw;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid rgba(215, 161, 59, 0.55);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.75rem;
+  line-height: 1.5;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25);
+  z-index: 55;
+}
+
+
+/* ---------------- Pipeline logs / activity ---------------- */
+.log-summary { margin: 0.3rem 0 0.5rem; font-size: 0.75rem; line-height: 1.6; }
+.log-sum-line { color: var(--text); }
+.log-sum-warn { color: #d7a13b; }
+.log-sum-error { color: #e05a5a; }
+.adm-activity-box,
+#libLogBody {
+  max-height: 22rem;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.35rem 0.6rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+.log-filter {
+  display: flex;
+  gap: 0.3rem;
+  padding: 0.35rem 0;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 0.3rem;
+}
+.log-filter .adm-mini.on { border-color: var(--ink-line); color: var(--ink); }
+.task-log { display: flex; gap: 0.55rem; padding: 0.1rem 0; align-items: baseline; }
+.task-log .log-ts { flex: 0 0 auto; color: var(--text-faint); }
+.task-log .log-lv { flex: 0 0 auto; width: 3.4rem; text-align: center; border-radius: 4px; font-size: 0.6875rem; }
+.task-log .log-who { flex: 0 0 auto; color: var(--text-dim); min-width: 3.5rem; }
+.task-log .log-msg { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.task-log.info .log-lv { color: var(--text-dim); background: var(--surface-2); }
+.task-log.warn .log-lv { color: #d7a13b; background: rgba(215, 161, 59, 0.15); }
+.task-log.error .log-lv { color: #e05a5a; background: rgba(224, 90, 90, 0.15); }
+.task-log.warn .log-msg { color: #d7a13b; }
+.task-log.error .log-msg { color: #e05a5a; }
+
+.log-limit-row { display: flex; align-items: center; gap: 0.5rem; margin: 0.3rem 0 0.5rem; font-size: 0.75rem; }
+.log-limit-row .field { max-width: 6rem; }
+
+
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(-0.4rem); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+
+/* ---------------- Admin global save toolbar ---------------- */
+.admin-tools { margin-left: auto; display: flex; align-items: center; gap: 0.45rem; }
+.unsaved-pill {
+  padding: 0.15rem 0.55rem;
+  border: 1px solid #d7a13b;
+  border-radius: var(--pill);
+  background: rgba(215, 161, 59, 0.16);
+  color: #d7a13b;
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.subbar-save {
+  height: 2rem;
+  padding: 0 0.8rem;
+  border: 1px solid #1f883d;
+  border-radius: var(--radius);
+  background: #1f883d;
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.subbar-tools .subbar-save,
+.subbar-save { background: #1f883d; color: #fff; border-color: #1f883d; font-weight: 600; }
+.subbar-tools .subbar-save:hover,
+.subbar-save:hover { filter: brightness(1.06); }
+.subbar-save:disabled { opacity: 0.5; cursor: default; }
+/* Inline library add/edit boxes (inside the page, not modal) */
+.lib-form-box {
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 0.55rem 0.7rem;
+  margin: 0.4rem 0;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.lib-form-box .lib-box-head { display: flex; align-items: center; justify-content: space-between; font-size: 0.8125rem; font-weight: 600; }
+.lib-form-box .lib-box-row { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); gap: 0.5rem; align-items: center; font-size: 0.75rem; color: var(--text-dim); }
+.lib-form-box .lib-box-row .field { height: 1.9rem; font-size: 0.75rem; }
+.lib-form-box .lib-box-acts { display: flex; justify-content: flex-end; }
+
+
+/* Landscape video in portrait mode: 全屏观看 button under the picture */
+.card-fs {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid rgba(255, 255, 255, 0.32);
+  border-radius: var(--pill);
+  background: rgba(12, 12, 14, 0.6);
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  /* Below the danmaku layer (z-index 3), progress bar (5), info overlay (4) and capsule (6). */
+  z-index: 2;
+}
+.card-fs svg { width: 0.95rem; height: 0.95rem; }
+.card-fs:active { background: rgba(255, 255, 255, 0.22); }

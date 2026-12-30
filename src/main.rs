@@ -5,11 +5,15 @@
 //!   2. Open the SQLite index (reuse of previous scan results)
 //!   3. Start the HTTP server; missing thumbnails are generated in the background
 //!
-//! Scans must be triggered manually by an administrator from the admin page.
+//! Scanning runs through the mandatory pipeline (`/api/admin/scan`) or, when enabled, during the
+//! configured idle window while nobody is online.
 
 mod auth;
 mod config;
 mod db;
+mod logs;
+mod pipeline;
+mod presence;
 mod routes;
 mod scan;
 mod state;
@@ -29,7 +33,7 @@ async fn main() -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "shortstube=info,tower_http=warn".into()),
         )
-        .with(tracing_subscriber::fmt::layer().without_time())
+        .with(tracing_subscriber::fmt::layer())
         .init();
 
     let exe_dir = std::env::current_exe()
@@ -59,6 +63,12 @@ async fn main() -> Result<()> {
     let cfg = config::Config::load(&cfg_path)?;
     let data_dir = cfg.data_dir();
     std::fs::create_dir_all(data_dir.join("thumbs"))?;
+    // The data dir holds the DB (password hashes, sessions) and media derivatives: owner-only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&data_dir, std::fs::Permissions::from_mode(0o700));
+    }
 
     let db_path = data_dir.join("shorts-tube.db");
     let db = db::Db::open(&db_path)?;
@@ -82,28 +92,50 @@ async fn main() -> Result<()> {
         cfg_path: cfg_path.clone(),
         cfg: Arc::new(RwLock::new(Arc::new(cfg.clone()))),
         db: db.clone(),
-        scan: Arc::new(scan::ScanState::default()),
+        pipeline: Arc::new(pipeline::PipelineState::default()),
+        logs: Arc::new(logs::PipelineLogs::new(logs::DEFAULT_LOG_LIMIT)),
+        activity: Arc::new(logs::ActivityLog::new(logs::DEFAULT_LOG_LIMIT)),
         data_dir: data_dir.clone(),
         web_dir,
         presence: std::sync::Mutex::new(std::collections::HashMap::new()),
         rate: std::sync::Mutex::new(std::collections::HashMap::new()),
-        transcode_child: std::sync::Mutex::new(None),
-        transcode_paused: std::sync::atomic::AtomicBool::new(false),
         thumb_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),
+        thumb_gate: Arc::new(tokio::sync::Semaphore::new(
+            cfg.media.thumb_workers.clamp(1, 8) as usize,
+        )),
     });
 
-    // Background thumbnail generation (does not block startup).
-    thumbs::spawn_thumb_workers(Arc::clone(&state));
+    // Idle auto-scan: inside the configured idle window, and only while nobody is online
+    // (signed-in users and anonymous visitors), run the same pipeline as the manual button.
+    {
+        let st_tick = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut last_auto: i64 = 0;
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                ticker.tick().await;
+                pipeline::auto_tick(&st_tick, &mut last_auto);
+            }
+        });
+    }
 
-    // Background pre-transcoding of files the browser cannot play.
-    transcode::spawn_worker(Arc::clone(&state));
+    // Periodically drop stale presence entries (heartbeats themselves are O(1)).
+    {
+        let st_prune = Arc::clone(&state);
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+            loop {
+                ticker.tick().await;
+                presence::prune(&st_prune);
+            }
+        });
+    }
 
-    // Remove expired sessions hourly.
+    // Remove expired sessions hourly (run once at startup, then every hour).
     {
         let db_task = db.clone();
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(std::time::Duration::from_secs(3600));
-            ticker.tick().await;
             loop {
                 ticker.tick().await;
                 match db_task.cleanup_expired_sessions() {
@@ -118,10 +150,44 @@ async fn main() -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!("shorts-tube 已启动 http://{addr}  (配置: {})", cfg_path.display());
 
+    let app = routes::app(Arc::clone(&state));
     axum::serve(
         listener,
-        routes::app(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
+    .with_graceful_shutdown(shutdown_signal())
     .await?;
+
+    // The HTTP server is done accepting new work; stop the background pipeline so the
+    // ffmpeg child does not outlive us, then flush the WAL.
+    tracing::info!("HTTP 服务已停止，正在停止后台任务…");
+    routes::stop_pipeline_for_shutdown(&state).await;
+    state.db.checkpoint();
+    tracing::info!("已退出");
     Ok(())
+}
+
+/// Resolves on Ctrl+C or SIGTERM (what supervisord/systemd send).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    let terminate = async {
+        #[cfg(unix)]
+        {
+            match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+                Ok(mut sig) => {
+                    sig.recv().await;
+                }
+                Err(_) => std::future::pending::<()>().await,
+            }
+        }
+        #[cfg(not(unix))]
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = terminate => {},
+    }
+    tracing::info!("收到退出信号，开始优雅停机");
 }

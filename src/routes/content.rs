@@ -16,6 +16,10 @@ pub(super) async fn api_libraries(State(st): State<Arc<AppState>>, h: HeaderMap)
     Json(json!({ "libraries": libs })).into_response()
 }
 
+/// Upper bound for OFFSET paging. Beyond this the feed cursor must be used, so a deep page
+/// cannot scan tens of thousands of rows (measured 1.35 s at offset=90000).
+const MAX_OFFSET: usize = 5000;
+
 #[derive(Deserialize)]
 pub(super) struct FeedQuery {
     /// Shuffle seed (u32, exactly representable in JS); randomly generated when omitted and returned in the response.
@@ -56,6 +60,9 @@ pub(super) async fn api_feed(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQ
     let seed = q.seed.unwrap_or_else(|| fastrand::u32(..));
     let limit = q.limit.unwrap_or(20).clamp(1, 60);
     let offset = q.offset.unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
+    }
     // Folder scope: an empty string means no filtering (all).
     let folder = q.folder.as_deref().filter(|f| !f.is_empty());
     let result = match cursor {
@@ -74,7 +81,7 @@ pub(super) async fn api_feed(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQ
             fill_progress(&st, user.as_ref(), &mut page);
             Json(json!({ "videos": page, "seed": seed, "next_cursor": next_cursor })).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -102,13 +109,16 @@ pub(super) async fn api_search(State(st): State<Arc<AppState>>, h: HeaderMap, Ap
         .collect();
     let limit = q.limit.unwrap_or(50).clamp(1, 200);
     let offset = q.offset.unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
+    }
     match st.db.search_page(&allowed, &name_hit_libs, &needle, limit, offset) {
         Ok((rows, total)) => {
             let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
             fill_progress(&st, user.as_ref(), &mut page);
             Json(json!({ "videos": page, "total": total })).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -118,7 +128,7 @@ pub(super) async fn api_folders(State(st): State<Arc<AppState>>, h: HeaderMap) -
     let allowed: Vec<String> = st.visible_libraries(user.as_ref()).iter().map(|l| l.id.clone()).collect();
     let counts = match st.db.folder_counts(&allowed) {
         Ok(r) => r,
-        Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => return internal_error(e),
     };
     // (library_id, folder) -> direct video count in the folder.
     let mut direct: std::collections::BTreeMap<(String, String), i64> = Default::default();
@@ -183,6 +193,9 @@ pub(super) async fn api_category(State(st): State<Arc<AppState>>, h: HeaderMap, 
     let seed = q.seed.unwrap_or_else(|| fastrand::u32(..));
     let limit = q.limit.unwrap_or(20).clamp(1, 60);
     let offset = q.offset.unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
+    }
     // An empty string denotes the library root (direct files); otherwise match the subtree.
     match st.db.feed_page(&allowed, Some(q.folder.as_str()), seed, limit, offset) {
         Ok(rows) => {
@@ -190,7 +203,7 @@ pub(super) async fn api_category(State(st): State<Arc<AppState>>, h: HeaderMap, 
             fill_progress(&st, user.as_ref(), &mut page);
             Json(json!({ "videos": page, "seed": seed })).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -208,6 +221,9 @@ pub(super) async fn api_likes(State(st): State<Arc<AppState>>, h: HeaderMap, Api
     let allowed: Vec<String> = st.visible_libraries(Some(&user)).iter().map(|l| l.id.clone()).collect();
     let limit = q.limit.unwrap_or(24).clamp(1, 200);
     let offset = q.offset.unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
+    }
     let total = st.db.liked_count(user.id, &allowed).unwrap_or(0);
     match st.db.liked_media_page(user.id, &allowed, limit, offset) {
         Ok(rows) => {
@@ -215,7 +231,7 @@ pub(super) async fn api_likes(State(st): State<Arc<AppState>>, h: HeaderMap, Api
             fill_progress(&st, Some(&user), &mut videos);
             Json(json!({ "videos": videos, "total": total, "limit": limit, "offset": offset })).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -233,6 +249,9 @@ pub(super) async fn api_history(State(st): State<Arc<AppState>>, h: HeaderMap, A
     let allowed: Vec<String> = st.visible_libraries(Some(&user)).iter().map(|l| l.id.clone()).collect();
     let limit = q.limit.unwrap_or(24).clamp(1, 200);
     let offset = q.offset.unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
+    }
     let total = st.db.view_count(user.id, &allowed).unwrap_or(0);
     match st.db.viewed_media_page(user.id, &allowed, limit, offset) {
         Ok(rows) => {
@@ -251,13 +270,20 @@ pub(super) async fn api_history(State(st): State<Arc<AppState>>, h: HeaderMap, A
                 .collect();
             Json(json!({ "videos": videos, "total": total, "limit": limit, "offset": offset })).into_response()
         }
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
 #[derive(Deserialize)]
 pub(super) struct DeleteReq {
     ids: Vec<i64>,
+}
+
+/// Keeps batch deletes inside SQLite's bound-variable limit and blocks oversized requests.
+const MAX_DELETE_IDS: usize = 1000;
+
+fn valid_delete_ids(req: &DeleteReq) -> bool {
+    !req.ids.is_empty() && req.ids.len() <= MAX_DELETE_IDS
 }
 
 pub(super) async fn api_likes_delete(
@@ -268,6 +294,9 @@ pub(super) async fn api_likes_delete(
     let Some(user) = current_user(&st, &h) else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
+    if !valid_delete_ids(&req) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "请求参数不合法" }))).into_response();
+    }
     let allowed: Vec<String> = st
         .visible_libraries(Some(&user))
         .iter()
@@ -279,7 +308,7 @@ pub(super) async fn api_likes_delete(
             "likes": st.db.liked_count(user.id, &allowed).unwrap_or(0)
         }))
         .into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -291,9 +320,12 @@ pub(super) async fn api_history_delete(
     let Some(user) = current_user(&st, &h) else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
+    if !valid_delete_ids(&req) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "请求参数不合法" }))).into_response();
+    }
     match st.db.delete_views(user.id, &req.ids) {
         Ok(n) => Json(json!({ "deleted": n })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Err(e) => internal_error(e),
     }
 }
 
@@ -305,7 +337,7 @@ pub(super) struct LikeReq {
 pub(super) async fn api_media_one(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
     let user = current_user(&st, &h);
     let cfg = st.config();
-    match authorized_media(&st, user.as_ref(), id) {
+    match authorized_ready_media(&st, user.as_ref(), id) {
         Some((media, _)) => {
             let mut one = vec![to_dto(&cfg, media)];
             fill_progress(&st, user.as_ref(), &mut one);
@@ -328,8 +360,12 @@ pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "无权访问" }))).into_response();
     }
     match st.db.toggle_like(user.id, req.media_id) {
-        Ok(liked) => Json(json!({ "liked": liked })).into_response(),
-        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+        Ok(liked) => {
+            let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
+            st.activity.info(&user.username, format!("{}视频「{}」", if liked { "收藏" } else { "取消收藏" }, title));
+            Json(json!({ "liked": liked })).into_response()
+        }
+        Err(e) => internal_error(e),
     }
 }
 
@@ -344,6 +380,21 @@ pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
         if let Ok(Some(media)) = st.db.get_media(req.media_id) {
             if visible.iter().any(|id| id == &media.library_id) {
                 let _ = st.db.record_view(user.id, req.media_id);
+                let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
+                st.activity.info(&user.username, format!("播放视频「{}」", title));
+            }
+        }
+    } else {
+        // Anonymous visitors watching a video are part of the activity feed too.
+        if let Ok(Some(media)) = st.db.get_media(req.media_id) {
+            let visible: Vec<String> = st
+                .visible_libraries(None)
+                .iter()
+                .map(|l| l.id.clone())
+                .collect();
+            if visible.iter().any(|id| id == &media.library_id) {
+                let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
+                st.activity.info("访客", format!("播放视频「{}」", title));
             }
         }
     }
