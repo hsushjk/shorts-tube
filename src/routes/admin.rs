@@ -339,15 +339,17 @@ pub(super) async fn api_admin_library_update(
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "路径不存在或不是目录" }))).into_response();
     }
     let allowed: Vec<String> = req.allowed_users.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
-    // Library changes stop the running pipeline, then re-run it from scratch.
-    stop_pipeline(&st).await;
     let mut cfg = (*st.config()).clone();
+    // Validate first: a bogus request must not kill a running scan. Only a request that will
+    // actually modify the library stops the pipeline.
     if !cfg.libraries.iter().any(|l| l.id == id) {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
     }
     if cfg.libraries.iter().any(|l| l.id != id && l.path == path) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "该路径已在其他媒体库中" }))).into_response();
     }
+    // Library changes stop the running pipeline, then re-run it from scratch.
+    stop_pipeline(&st).await;
     let lib = cfg.libraries.iter_mut().find(|l| l.id == id).unwrap();
     let path_changed = lib.path != path;
     let old_path = lib.path.clone();
@@ -388,11 +390,12 @@ pub(super) async fn api_admin_library_delete(
     AdminUser(admin): AdminUser,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    stop_pipeline(&st).await;
     let mut cfg = (*st.config()).clone();
+    // Validate first: a bogus id must not kill a running scan.
     let Some(root) = cfg.libraries.iter().find(|l| l.id == id).map(|l| l.path.clone()) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
     };
+    stop_pipeline(&st).await;
     let lib_id = id.clone();
     let rows = st.db_blocking(move |db| db.library_media_paths(&lib_id)).await.unwrap_or_default();
     let before = cfg.libraries.len();
@@ -617,14 +620,12 @@ pub(super) async fn api_admin_server_put(
     }
     let mut cfg = (*st.config()).clone();
     let restart_required = cfg.server.host != host || cfg.server.port != req.port;
-    let mut reindex = false;
     cfg.server.host = host;
     cfg.server.port = req.port;
     if let Some(v) = req.trust_proxy {
         cfg.server.trust_proxy = v;
     }
     if let Some(v) = extensions {
-        reindex = true;
         cfg.media.extensions = v;
     }
     if let Some(v) = req.thumb_width {
@@ -648,12 +649,10 @@ pub(super) async fn api_admin_server_put(
     if let Some(v) = req.idle_scan_enabled {
         cfg.media.idle_scan_enabled = v;
     }
-    let _ = reindex;
     if let Err(e) = persist_config(&st, &cfg) {
         return config_fail(e);
     }
     admin_activity_k(&st, admin.username.as_str(), "act.settings.save", Vec::new(), "修改服务器/媒体设置").await;
-    let _ = reindex;
     Json(json!({ "ok": true, "restart_required": restart_required })).into_response()
 }
 
@@ -703,6 +702,11 @@ pub(super) async fn api_admin_logging_put(
 
 pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, AdminUser(admin): AdminUser) -> Response {
     admin_activity_k(&st, admin.username.as_str(), "act.server.restart", Vec::new(), "重启服务").await;
+    // Stop the pipeline first, exactly like the graceful-shutdown path: the running ffmpeg
+    // must not survive into the replacement process and race a fresh scan into writing a
+    // duplicate .transcoded-<id>.mp4. The WAL is flushed by the new process at startup if the
+    // exec happens while a stream is still open; checkpointing here would risk a long stall.
+    super::stop_pipeline_for_shutdown(&st).await;
     let exe = std::env::current_exe();
     let cfg = std::fs::canonicalize(&st.cfg_path).unwrap_or_else(|_| st.cfg_path.clone());
     std::thread::spawn(move || {
@@ -795,7 +799,7 @@ pub(super) async fn api_admin_custom_button_put(
 ) -> Response {
     let label: String = req.label.unwrap_or_default().trim().chars().take(40).collect();
     let kind = req.kind.unwrap_or_default();
-    if !matches!(kind.as_str(), "link" | "markdown" | "console") {
+    if !matches!(kind.as_str(), "link" | "markdown") {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "按钮类型不合法" }))).into_response();
     }
     let payload = req.payload.unwrap_or_default();
@@ -992,8 +996,9 @@ pub(super) async fn api_admin_logs(
 pub(super) async fn api_admin_logs_clear(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
     st.logs.lines.clear();
     *st.logs.summary.lock().unwrap_or_else(|e| e.into_inner()) = crate::logs::PipelineLogSummary::default();
-    // Also drop the on-disk copies so a restart cannot resurrect cleared records.
-    st.file_log.truncate_files();
+    // Also drop the on-disk copies so a restart cannot resurrect cleared records. Only the
+    // task-log files are removed; the activity feed has its own clear endpoint.
+    st.file_log.truncate_files("pipeline");
     Json(json!({ "ok": true, "remaining": st.logs.lines.len() })).into_response()
 }
 
@@ -1013,7 +1018,7 @@ pub(super) async fn api_admin_activity(
 
 pub(super) async fn api_admin_activity_clear(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
     st.activity.lines.clear();
-    st.file_log.truncate_files();
+    st.file_log.truncate_files("activity");
     Json(json!({ "ok": true })).into_response()
 }
 

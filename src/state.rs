@@ -64,7 +64,9 @@ impl AppState {
             .iter()
             .filter(|lib| match user {
                 Some(u) if u.role == "admin" => true,
-                Some(u) => lib.allowed_users.is_empty() || lib.allowed_users.iter().any(|n| n == &u.username),
+                // Usernames are COLLATE NOCASE in the schema, so matching is case-insensitive too
+                // ("Alice" in allowed_users admits "alice").
+                Some(u) => lib.allowed_users.is_empty() || lib.allowed_users.iter().any(|n| n.eq_ignore_ascii_case(&u.username)),
                 // Anonymous visitors only see public libraries (empty allowed_users).
                 None => lib.allowed_users.is_empty(),
             })

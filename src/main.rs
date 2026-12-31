@@ -92,6 +92,46 @@ async fn main() -> Result<()> {
     let web_dir = exe_dir.join("web");
     let web_dir = if web_dir.exists() { web_dir } else { PathBuf::from("web") };
 
+    // Remove temp files left behind by a crash/SIGKILL: transcode outputs (.tmp-*.mp4 next to
+    // the source) and thumbnail temp files (tmp-*.jpg under data/thumbs). Scans skip dotfiles
+    // so these would otherwise accumulate forever.
+    {
+        let libs_sweep = cfg.libraries.clone();
+        let data_dir_sweep = data_dir.clone();
+        let cleaned = tokio::task::spawn_blocking(move || -> usize {
+            let mut n = 0usize;
+            for lib in &libs_sweep {
+                let Ok(entries) = std::fs::read_dir(&lib.path) else { continue };
+                for e in entries.flatten() {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    if name.starts_with(".tmp-") && name.ends_with(".mp4") && std::fs::remove_file(e.path()).is_ok() {
+                        n += 1;
+                    }
+                }
+            }
+            let thumbs = data_dir_sweep.join("thumbs");
+            if let Ok(entries) = std::fs::read_dir(&thumbs) {
+                for e in entries.flatten() {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    if name.starts_with("tmp-")
+                        && (name.ends_with(".jpg") || name.ends_with(".tmp"))
+                        && std::fs::remove_file(e.path()).is_ok()
+                    {
+                        n += 1;
+                    }
+                }
+            }
+            n
+        })
+        .await
+        .unwrap_or(0);
+        if cleaned > 0 {
+            tracing::info!("清理上次运行遗留的临时文件: {cleaned} 个");
+        }
+    }
+
     // Optional log files (off by default): a dedicated writer thread appends JSON lines.
     let log_opts = cfg.logging.file_options();
     let file_log = logs::FileLog::start(data_dir.clone(), log_opts.clone());
@@ -170,12 +210,22 @@ async fn main() -> Result<()> {
     tracing::info!("shorts-tube 已启动 http://{addr}  (配置: {})", cfg_path.display());
 
     let app = routes::app(Arc::clone(&state));
-    axum::serve(
+    let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+    .with_graceful_shutdown(shutdown_signal());
+
+    // A long video Range stream can hold the graceful shutdown open for hours, which would
+    // skip the WAL checkpoint and log flush below (systemd ends up SIGKILLing us). Give
+    // in-flight streams a bounded grace period, then force the exit the same way supervisord
+    // would.
+    tokio::select! {
+        res = server => res?,
+        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
+            tracing::info!("停机宽限期（15 秒）结束，仍有连接未结束，强制退出");
+        }
+    }
 
     // The HTTP server is done accepting new work; stop the background pipeline so the
     // ffmpeg child does not outlive us, then flush the WAL.

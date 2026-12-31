@@ -149,7 +149,7 @@ enum FileCmd {
     /// Acknowledge once every line queued before this command has been written.
     Flush(std::sync::mpsc::Sender<()>),
     /// Truncate both log files on disk (admin "clear" buttons) and acknowledge.
-    Truncate(std::sync::mpsc::Sender<()>),
+    Truncate(&'static str, std::sync::mpsc::Sender<()>),
 }
 
 struct WriterFile {
@@ -259,10 +259,12 @@ impl FileLog {
                             }
                             let _ = ack.send(());
                         }
-                        FileCmd::Truncate(ack) => {
-                            writer.files = [None, None];
-                            let dir = writer.base.join(&writer.opts.dir);
-                            for kind in LOG_KINDS {
+                        FileCmd::Truncate(kind, ack) => {
+                            // Only the requested kind is removed: clearing the task log must not
+                            // wipe the activity history on disk (or vice versa).
+                            if let Some(idx) = LOG_KINDS.iter().position(|k| *k == kind) {
+                                writer.files[idx] = None;
+                                let dir = writer.base.join(&writer.opts.dir);
                                 let _ = std::fs::remove_file(dir.join(format!("{kind}.log")));
                                 for i in 1..=writer.opts.max_files {
                                     let _ = std::fs::remove_file(dir.join(format!("{kind}.log.{i}")));
@@ -306,9 +308,13 @@ impl FileLog {
         }
     }
 
-    /// Removes the on-disk log files (both kinds, including rotated backups). Waits for the
-    /// writer to finish queued lines first so nothing recreates the files afterwards.
-    pub fn truncate_files(&self) {
+    /// Removes the on-disk files of one log kind ("pipeline" or "activity"), including rotated
+    /// backups. Waits for the writer to finish queued lines first so nothing recreates the file
+    /// afterwards. The other kind is deliberately untouched.
+    pub fn truncate_files(&self, kind: &'static str) {
+        if !LOG_KINDS.contains(&kind) {
+            return;
+        }
         if !self.enabled() {
             return;
         }
@@ -317,7 +323,7 @@ impl FileLog {
             let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
         }
         let (tx2, rx2) = std::sync::mpsc::channel();
-        if self.tx.try_send(FileCmd::Truncate(tx2)).is_ok() {
+        if self.tx.try_send(FileCmd::Truncate(kind, tx2)).is_ok() {
             let _ = rx2.recv_timeout(std::time::Duration::from_millis(500));
         }
     }
@@ -779,9 +785,14 @@ mod file_tests {
         // Admin "clear": memory + disk must both forget.
         logs.lines.clear();
         act.lines.clear();
-        fl.truncate_files();
+        fl.truncate_files("pipeline");
         assert!(!base.join("logs/pipeline.log").exists(), "pipeline.log must be removed");
+        assert!(base.join("logs/activity.log").exists(), "clearing the task log must NOT touch the activity file");
+        // Clearing the other kind removes only its own file.
+        fl.truncate_files("activity");
         assert!(!base.join("logs/activity.log").exists(), "activity.log must be removed");
+        // Unknown kinds are rejected, nothing throws.
+        fl.truncate_files("bogus");
         // The writer keeps working afterwards: new lines create fresh files.
         logs.info_k("", Vec::new(), "after-clear");
         fl.flush();

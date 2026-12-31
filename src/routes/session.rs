@@ -66,13 +66,29 @@ pub(super) async fn api_presence(
 }
 
 /// Public pipeline status used by the client to show the "automation in progress" notice.
-pub(super) async fn api_pipeline(State(st): State<Arc<AppState>>) -> Response {
+/// The response is anonymous-safe: phase and counters only. `message` (and its key/args) can
+/// contain restricted library names and file paths, so they are only returned to signed-in
+/// users; anonymous callers also see this endpoint during maintenance, where those details
+/// must not leak.
+pub(super) async fn api_pipeline(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     let p = st.pipeline.snapshot();
+    let signed_in = current_user(&st, &h).await.is_some();
+    if !signed_in {
+        return Json(json!({
+            "running": p.running,
+            "auto": p.auto,
+            "phase": p.phase,
+            "pending_left": p.pending_left,
+        }))
+        .into_response();
+    }
     Json(json!({
         "running": p.running,
         "auto": p.auto,
         "phase": p.phase,
         "message": p.message,
+        "message_key": p.message_key,
+        "message_args": p.message_args,
         "pending_left": p.pending_left,
     }))
     .into_response()

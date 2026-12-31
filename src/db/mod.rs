@@ -192,9 +192,20 @@ impl Db {
                 }
             };
             if can_open {
-                drop(idle);
-                let conn = open_conn(&self.pool.path).expect("打开 SQLite 连接失败");
-                return ConnGuard { pool: &self.pool, conn: Some(conn) };
+                // Opening can fail (fd exhaustion, disk I/O errors). Roll the counter back and
+                // fall through to waiting for an existing connection instead of panicking the
+                // request task: a degraded pool must degrade, not crash handlers.
+                match open_conn(&self.pool.path) {
+                    Ok(conn) => {
+                        drop(idle);
+                        return ConnGuard { pool: &self.pool, conn: Some(conn) };
+                    }
+                    Err(e) => {
+                        tracing::error!("打开 SQLite 连接失败，等待空闲连接: {e}");
+                        let mut live = self.pool.live.lock().unwrap_or_else(|err| err.into_inner());
+                        *live -= 1;
+                    }
+                }
             }
             idle = self.pool.cv.wait(idle).unwrap_or_else(|e| e.into_inner());
         }

@@ -218,7 +218,11 @@ pub fn convert_row(
                 if direct {
                     let _ = std::fs::remove_file(&src);
                 }
-                let _ = std::fs::rename(&backup, &src);
+                // Restore the original; if even the rename fails the source survives only as the
+                // .bak-*.orig copy, so make that loud instead of silently losing the file.
+                if std::fs::rename(&backup, &src).is_err() && backup.exists() {
+                    tracing::error!("回滚失败：原片仅剩备份 {}（转码错误: {e}）", backup.display());
+                }
                 let _ = std::fs::remove_file(&out);
                 return Err(e);
             }

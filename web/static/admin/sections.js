@@ -468,11 +468,10 @@ export function renderAdmAnnouncement(pane, data) {
 /* ---------------- Custom button ---------------- */
 export function renderAdmCustom(pane, data) {
   const c = data.settings.custom_button || { enabled: false, label: "", kind: "link", payload: "", admin_only: false };
-  const kind = ["link", "markdown", "console"].includes(c.kind) ? c.kind : "link";
+  const kind = ["link", "markdown"].includes(c.kind) ? c.kind : "link";
   const ph = {
     link: "https://example.com 或 /static/page.html",
     markdown: "在弹窗中渲染的 Markdown 文本，例如：\n# 使用说明\n- 第一条\n- 第二条",
-    console: "在浏览器中执行的 JavaScript 代码，例如：\nconsole.log('hello')",
   };
   pane.innerHTML = `
     <section class="adm-sec">
@@ -488,9 +487,8 @@ export function renderAdmCustom(pane, data) {
             <select id="cbKind" class="field">
               <option value="link"${admGet("custom_kind", kind) === "link" ? " selected" : ""}>打开链接</option>
               <option value="markdown"${admGet("custom_kind", kind) === "markdown" ? " selected" : ""}>弹出 Markdown 窗口</option>
-              <option value="console"${admGet("custom_kind", kind) === "console" ? " selected" : ""}>执行 JavaScript</option>
             </select>
-            <span class="hint">链接在新标签页打开；Markdown 渲染在弹窗中；JavaScript 在浏览器中执行（谨慎使用）。</span>
+            <span class="hint">链接在新标签页打开；Markdown 渲染在弹窗中。</span>
           </div>
         </div>
         <div class="adm-frow">

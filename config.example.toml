@@ -12,7 +12,8 @@ port = 7879
 # Relative paths are resolved against the process working directory.
 data_dir = "data"
 # Set to true only behind a trusted reverse proxy (Nginx, Caddy, ...). Login and registration
-# rate limits and access logs then use the first address in X-Forwarded-For. Keep false when
+# rate limits and access logs then use the RIGHT-MOST address in X-Forwarded-For (the hop your
+# proxy appended; everything to its left is client-controlled and forgeable). Keep false when
 # directly exposed; otherwise clients can spoof the header to bypass rate limits.
 # Also editable from the admin page.
 trust_proxy = false

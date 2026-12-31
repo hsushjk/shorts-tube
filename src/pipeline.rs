@@ -421,13 +421,15 @@ pub fn auto_tick(st: &Arc<AppState>, last_auto: &mut i64) {
 
 /// While the pipeline runs (manual or automatic), returns a short message so open pages can show
 /// the "automation in progress" notice; `None` when idle.
-pub fn busy_message(st: &AppState) -> Option<String> {
+/// Presence notice for anonymous visitors: whether a scan is running, without any message
+/// detail (library names and file paths must not leak to callers who signed out or never
+/// signed in). Signed-in users get the detail through /api/pipeline.
+pub fn busy_message(st: &AppState) -> Option<bool> {
     let p = st.pipeline.snapshot();
     if !p.running {
         return None;
     }
-    let prefix = if p.auto { "自动扫描" } else { "手动扫描" };
-    Some(format!("{prefix}：{}", p.message))
+    Some(true)
 }
 
 #[cfg(test)]

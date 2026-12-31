@@ -276,14 +276,6 @@ export function runCustomButton() {
     window.open(url, "_blank", "noopener,noreferrer");
   } else if (c.kind === "markdown") {
     openMarkdownModal(c.label || "", c.payload || "");
-  } else if (c.kind === "console") {
-    try {
-      // Browser-side script configured by the administrator.
-      (new Function(c.payload || ""))();
-      toast("已执行");
-    } catch (e) {
-      toast(`执行失败：${(e && e.message) || e}`);
-    }
   }
 }
 
