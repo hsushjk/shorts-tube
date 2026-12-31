@@ -273,7 +273,7 @@ pub(super) async fn api_login(
                 &req.username,
                 "act.login_fail",
                 vec![e.to_string()],
-                format!("登录失败：{}", e),
+                format!("登录失败：{e}"),
             );
             (StatusCode::UNAUTHORIZED, Json(json!({ "error": e.to_string() }))).into_response()
         }

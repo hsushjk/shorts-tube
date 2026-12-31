@@ -183,7 +183,7 @@ pub(super) async fn api_folders(State(st): State<Arc<AppState>>, h: HeaderMap) -
             .find(|l| l.id == *lib)
             .map(|l| l.name.clone())
             .unwrap_or_else(|| lib.clone());
-        let prefix = format!("{}/", folder);
+        let prefix = format!("{folder}/");
         let total: i64 = direct
             .iter()
             .filter(|((l2, f2), _)| l2 == lib && (f2 == folder || (f2.starts_with(&prefix) && !folder.is_empty())))
@@ -422,9 +422,9 @@ pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
         Ok(liked) => {
             let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
             if liked {
-                st.activity.info_k(&user.username, "act.like", vec![title.to_string()], format!("收藏视频「{}」", title));
+                st.activity.info_k(&user.username, "act.like", vec![title.to_string()], format!("收藏视频「{title}」"));
             } else {
-                st.activity.info_k(&user.username, "act.unlike", vec![title.to_string()], format!("取消收藏视频「{}」", title));
+                st.activity.info_k(&user.username, "act.unlike", vec![title.to_string()], format!("取消收藏视频「{title}」"));
             }
             Json(json!({ "liked": liked })).into_response()
         }
@@ -447,7 +447,7 @@ pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
                 let mid = req.media_id;
                 let _ = st.db_blocking(move |db| db.record_view(uid, mid)).await;
                 let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
-                st.activity.info_k(&user.username, "act.play", vec![title.to_string()], format!("播放视频「{}」", title));
+                st.activity.info_k(&user.username, "act.play", vec![title.to_string()], format!("播放视频「{title}」"));
             }
         }
     } else {
@@ -461,7 +461,7 @@ pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
                 .collect();
             if visible.iter().any(|id| id == &media.library_id) {
                 let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
-                st.activity.info_k("访客", "act.play", vec![title.to_string()], format!("播放视频「{}」", title));
+                st.activity.info_k("访客", "act.play", vec![title.to_string()], format!("播放视频「{title}」"));
             }
         }
     }

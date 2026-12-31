@@ -55,7 +55,7 @@ pub fn make_thumb(src: &Path, dst: &Path, width: u32) -> bool {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dst.with_file_name(format!("tmp-{}-{n}.jpg", std::process::id()));
-    let scale = format!("scale={}:-2", width);
+    let scale = format!("scale={width}:-2");
 
     let mut ok = run_ffmpeg(src, &tmp, &scale, true);
     if !ok {

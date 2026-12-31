@@ -380,7 +380,7 @@ fn probe_library(st: &Arc<AppState>, lib: &Library, ps: &Arc<PipelineState>) -> 
                 let mut p = ps.progress_lock();
                 p.probed = base_probed + n;
                 p.probe_done = base_probed + n;
-                let line = format!("检测编码 {}/{}", n, total);
+                let line = format!("检测编码 {n}/{total}");
                 p.message = line;
                 p.message_key = "phase.probe.progress".to_string();
                 p.message_args = vec![n.to_string(), total.to_string()];

@@ -320,7 +320,7 @@ pub(super) async fn api_admin_library_add(
     if let Err(e) = persist_config(&st, &cfg) {
         return config_fail(e);
     }
-    admin_activity_k(&st, admin.username.as_str(), "act.lib.add", vec![name.clone()], format!("添加媒体库「{}」", name)).await;
+    admin_activity_k(&st, admin.username.as_str(), "act.lib.add", vec![name.clone()], format!("添加媒体库「{name}」")).await;
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 
@@ -381,7 +381,7 @@ pub(super) async fn api_admin_library_update(
         let data_dir = st.data_dir.clone();
         tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &old_path, &rows)).await.ok();
     }
-    admin_activity_k(&st, admin.username.as_str(), "act.lib.update", vec![id.clone()], format!("更新媒体库「{}」", id)).await;
+    admin_activity_k(&st, admin.username.as_str(), "act.lib.update", vec![id.clone()], format!("更新媒体库「{id}」")).await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -418,7 +418,7 @@ pub(super) async fn api_admin_library_delete(
     // remain. Transcoded copies sit next to their source, not under `data/transcode/`.
     let data_dir = st.data_dir.clone();
     tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &root, &rows)).await.ok();
-    admin_activity_k(&st, admin.username.as_str(), "act.lib.delete", vec![id.clone()], format!("删除媒体库「{}」", id)).await;
+    admin_activity_k(&st, admin.username.as_str(), "act.lib.delete", vec![id.clone()], format!("删除媒体库「{id}」")).await;
     Json(json!({ "ok": true, "removed": removed })).into_response()
 }
 
@@ -480,7 +480,7 @@ pub(super) async fn api_admin_user_create(
         .await;
     match outcome {
         Ok(Ok(id)) => {
-            admin_activity_k(&st, admin.username.as_str(), "act.user.create", vec![username.clone()], format!("创建成员「{}」", username)).await;
+            admin_activity_k(&st, admin.username.as_str(), "act.user.create", vec![username.clone()], format!("创建成员「{username}」")).await;
             Json(json!({ "ok": true, "id": id })).into_response()
         }
         Ok(Err("用户名已存在")) => {

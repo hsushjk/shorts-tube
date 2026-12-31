@@ -160,7 +160,7 @@ async fn main() -> Result<()> {
         rate: Default::default(),
         thumb_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),
         thumb_gate: Arc::new(tokio::sync::Semaphore::new(
-            cfg.media.thumb_workers.clamp(1, 8) as usize,
+            cfg.media.thumb_workers.clamp(1, 8),
         )),
     });
 
