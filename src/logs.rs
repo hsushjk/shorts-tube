@@ -375,12 +375,26 @@ impl Drop for FileLog {
 /// Reads the newest `limit` parseable JSON lines from `<base>/<dir>/<kind>.log` (oldest first).
 /// Used at startup so a restart with logging enabled shows recent history again.
 pub fn load_recent<T: DeserializeOwned>(base: &Path, dir: &Path, kind: &str, limit: usize) -> Vec<T> {
-    let path = base.join(dir).join(format!("{kind}.log"));
-    let Ok(raw) = std::fs::read_to_string(&path) else { return Vec::new() };
-    let mut out: Vec<T> = raw
-        .lines()
-        .filter_map(|l| serde_json::from_str::<T>(l).ok())
-        .collect();
+    // Read current file plus rotated backups oldest-first so the newest `limit` records survive
+    // a restart after rotation; reading only `<kind>.log` would hide older history on disk.
+    let folder = base.join(dir);
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for i in (1..=50).rev() {
+        let p = folder.join(format!("{kind}.log.{i}"));
+        if p.exists() {
+            paths.push(p);
+        }
+    }
+    paths.push(folder.join(format!("{kind}.log")));
+    let mut out: Vec<T> = Vec::new();
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+        for line in raw.lines() {
+            if let Ok(item) = serde_json::from_str::<T>(line) {
+                out.push(item);
+            }
+        }
+    }
     if out.len() > limit {
         out.drain(0..out.len() - limit);
     }
@@ -847,6 +861,28 @@ mod file_tests {
         std::thread::sleep(Duration::from_millis(50));
         let content = std::fs::read_to_string(base.join("logs/pipeline.log")).unwrap();
         assert!(!content.contains("off-again"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn restore_reads_rotated_backups_too() {
+        let base = tmp_dir("restore");
+        let dir = PathBuf::from("logs");
+        let opts = FileLogOptions { enabled: true, dir: dir.clone(), max_file_bytes: 4096, max_files: 3 };
+        let fl = FileLog::start(base.clone(), opts);
+        let logs = PipelineLogs::new(10);
+        logs.attach_file(Arc::clone(&fl));
+        for i in 0..100 {
+            logs.info_k("", Vec::new(), format!("line-{i:03}-{}", "x".repeat(150)));
+        }
+        fl.flush();
+        drop(logs);
+        drop(fl);
+        let all: Vec<LogEntry> = load_recent(&base, &dir, "pipeline", 100);
+        assert!(all.len() >= 25, "rotated backups should be included, got {}", all.len());
+        let last: Vec<LogEntry> = load_recent(&base, &dir, "pipeline", 5);
+        assert_eq!(last.len(), 5);
+        assert!(last[4].msg.contains("line-099"), "newest record must be last: {}", last[4].msg);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

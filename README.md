@@ -286,4 +286,5 @@ sqlite3 data/shorts-tube.db ".backup data/backup.db"
 - **登录限流**：登录/注册按来源地址限流（10 次/分钟），成功登录也计数。多个成员在同一 NAT/路由器后共用一个地址时会互相挤占额度；内网互信环境可放宽，公网部署建议保持默认。
 - **反向代理**：`trust_proxy = true` 时取 X-Forwarded-For 的**最右侧**地址（即你的代理追加的那一跳）；它左侧的地址全部来自客户端，可被伪造。
 - **HTTPS**：会话 Cookie 目前不带 `Secure` 标志（局域网 HTTP 是默认场景）。如果你上了 HTTPS，请在反向代理层加 `Cookie Secure` 或直接启用 HSTS。
+- **跨站请求伪造（CSRF）**：Cookie 使用 `SameSite=Lax` 且 JSON 接口受预检保护，但无请求体的管理 POST（扫描/重启/关机/清空日志）没有 Origin/Host 校验。同站页面或可直连本机的跨站简单 POST 仍可能带上 Cookie；仅监听内网地址，或在反向代理层拒绝非预期的 `Origin`/`Host` 头后再暴露到公网。
 - **生产目录清理**：每次部署前会自动备份旧二进制/网页为 `shortstube.bak-*` / `web.bak-*`，建议定期清理这些备份避免占用磁盘。

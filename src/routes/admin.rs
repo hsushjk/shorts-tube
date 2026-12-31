@@ -763,8 +763,14 @@ pub(super) async fn api_admin_set_role(State(st): State<Arc<AppState>>, AdminUse
     let role_to = req.role.clone();
     match st
         .db_blocking(move |db| {
-            if db.find_user_by_id(role_id).ok().flatten().is_none() {
+            let Some(target) = db.find_user_by_id(role_id).ok().flatten() else {
                 return Ok(Err("用户不存在"));
+            };
+            if target.role == "admin" && role_to != "admin" {
+                let admins = db.list_users().map(|us| us.into_iter().filter(|u| u.role == "admin").count()).unwrap_or(0);
+                if admins <= 1 {
+                    return Ok(Err("至少要保留一名管理员"));
+                }
             }
             db.set_user_role(role_id, &role_to)?;
             Ok(Ok(()))
@@ -778,7 +784,7 @@ pub(super) async fn api_admin_set_role(State(st): State<Arc<AppState>>, AdminUse
         Ok(Err("用户不存在")) => {
             (StatusCode::NOT_FOUND, Json(json!({ "error": "用户不存在" }))).into_response()
         }
-        Ok(Err(msg)) => internal_error(msg),
+        Ok(Err(msg)) => (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response(),
         Err(e) => internal_error(e),
     }
 }
