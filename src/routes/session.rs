@@ -45,18 +45,6 @@ impl From<&User> for UserDto {
     }
 }
 
-/// Sidebar custom button (global, applies to all devices).
-pub(super) fn custom_button_json(st: &AppState) -> serde_json::Value {
-    let get = |k: &str| st.db.get_setting(k).ok().flatten().unwrap_or_default();
-    json!({
-        "enabled": get("custom_btn_enabled") == "1",
-        "label": get("custom_btn_label"),
-        "kind": get("custom_btn_kind"),
-        "payload": get("custom_btn_payload"),
-        "admin_only": get("custom_btn_admin_only") == "1",
-    })
-}
-
 pub(super) fn online_count(st: &AppState) -> usize {
     presence::online_count(st)
 }
@@ -196,13 +184,30 @@ pub(super) async fn api_me(State(st): State<Arc<AppState>>, h: HeaderMap) -> Res
             })
             .collect::<Vec<_>>()
     };
-    let custom_button = json!({
-        "enabled": get("custom_btn_enabled") == "1",
-        "label": get("custom_btn_label"),
-        "kind": get("custom_btn_kind"),
-        "payload": get("custom_btn_payload"),
-        "admin_only": get("custom_btn_admin_only") == "1",
-    });
+    // The payload (a link URL, Markdown text, or a browser script) is only sent to users who
+    // may actually run the button: an admin_only button must not leak its script to anonymous
+    // visitors or regular members through /api/me. Visibility is enforced client-side with the
+    // same rule; hiding the payload here is the server-side part of it.
+    let custom_btn_admin = get("custom_btn_admin_only") == "1";
+    let custom_btn_visible = get("custom_btn_enabled") == "1" && (!custom_btn_admin || admin);
+    let custom_button = if custom_btn_visible {
+        json!({
+            "enabled": true,
+            "label": get("custom_btn_label"),
+            "kind": get("custom_btn_kind"),
+            "payload": get("custom_btn_payload"),
+            "admin_only": custom_btn_admin,
+        })
+    } else {
+        // Shape stays stable for the client, but the content is withheld.
+        json!({
+            "enabled": false,
+            "label": get("custom_btn_label"),
+            "kind": get("custom_btn_kind"),
+            "payload": "",
+            "admin_only": custom_btn_admin,
+        })
+    };
     Json(MeResp {
         user: user.as_ref().map(UserDto::from),
         brand,

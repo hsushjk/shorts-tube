@@ -1,17 +1,30 @@
 use super::*;
 
 
-pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
-    let announcement = st.db.get_setting("announcement").ok().flatten().unwrap_or_default();
-    let maintenance = st.db.get_setting("maintenance").ok().flatten().as_deref() == Some("1");
-    let maintenance_text = st.db.get_setting("maintenance_text").ok().flatten().unwrap_or_default();
-    let registration_open = st.db.get_setting("registration_open").ok().flatten().as_deref() != Some("0");
-    let splash = st.db.get_setting("splash").ok().flatten().as_deref() != Some("0");
+pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
+    // One blocking hop for every setting + counters; nothing touches the database inline.
+    let data = st
+        .db_blocking(|db| {
+            let get = |k: &str| db.get_setting(k).ok().flatten().unwrap_or_default();
+            Ok((
+                get("announcement"),
+                get("maintenance") == "1",
+                get("maintenance_text"),
+                get("registration_open") != "0",
+                get("splash") != "0",
+                get("custom_btn_enabled") == "1",
+                get("custom_btn_label"),
+                get("custom_btn_kind"),
+                get("custom_btn_payload"),
+                get("custom_btn_admin_only") == "1",
+                db.transcode_counts().unwrap_or((0, 0)),
+            ))
+        })
+        .await
+        .unwrap_or_default();
+    let (announcement, maintenance, maintenance_text, registration_open, splash,
+         cb_enabled, cb_label, cb_kind, cb_payload, cb_admin_only, (pending, failed)) = data;
     let cfg = st.config();
-    let (pending, failed) = st.db.transcode_counts().unwrap_or((0, 0));
     Json(json!({
         "announcement": announcement,
         "maintenance": maintenance,
@@ -39,7 +52,13 @@ pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: Heade
         "transcode_pending": pending,
         "transcode_failed": failed,
         "tagline": cfg.branding.tagline,
-        "custom_button": custom_button_json(&st),
+        "custom_button": {
+            "enabled": cb_enabled,
+            "label": cb_label,
+            "kind": cb_kind,
+            "payload": cb_payload,
+            "admin_only": cb_admin_only,
+        },
         "pipeline": st.pipeline.snapshot(),
     }))
     .into_response()
@@ -52,14 +71,12 @@ pub(super) struct AnnouncementReq {
 
 pub(super) async fn api_admin_announcement(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiJson(req): ApiJson<AnnouncementReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let text = req.text.unwrap_or_default();
-    match st.db.set_setting("announcement", &text) {
+    let t = text.clone();
+    match st.db_blocking(move |db| db.set_setting("announcement", t.as_str())).await {
         Ok(_) => Json(json!({ "ok": true, "text": text })).into_response(),
         Err(e) => internal_error(e),
     }
@@ -74,24 +91,23 @@ pub(super) struct MaintenanceReq {
 
 pub(super) async fn api_admin_maintenance(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiJson(req): ApiJson<MaintenanceReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
-    if let Err(e) = st.db.set_setting("maintenance", if req.on { "1" } else { "0" }) {
+    let on_val = if req.on { "1" } else { "0" };
+    if let Err(e) = st.db_blocking(move |db| db.set_setting("maintenance", on_val)).await {
         return internal_error(e);
     }
     let text = match req.text {
         Some(t) => {
-            let t = t.trim().to_string();
-            if let Err(e) = st.db.set_setting("maintenance_text", &t) {
+            let trimmed = t.trim().to_string();
+            let store = trimmed.clone();
+            if let Err(e) = st.db_blocking(move |db| db.set_setting("maintenance_text", store.as_str())).await {
                 return internal_error(e);
             }
-            t
+            trimmed
         }
-        None => st.db.get_setting("maintenance_text").ok().flatten().unwrap_or_default(),
+        None => st.db_blocking(|db| Ok(db.get_setting("maintenance_text").ok().flatten().unwrap_or_default())).await.unwrap_or_default(),
     };
     Json(json!({ "ok": true, "maintenance": req.on, "maintenance_text": text })).into_response()
 }
@@ -103,14 +119,11 @@ pub(super) struct RegistrationReq {
 
 pub(super) async fn api_admin_registration_put(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiJson(req): ApiJson<RegistrationReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let v = if req.open { "1" } else { "0" };
-    match st.db.set_setting("registration_open", v) {
+    match st.db_blocking(move |db| db.set_setting("registration_open", v)).await {
         Ok(_) => Json(json!({ "ok": true, "registration_open": req.open })).into_response(),
         Err(e) => internal_error(e),
     }
@@ -123,14 +136,11 @@ pub(super) struct SplashReq {
 
 pub(super) async fn api_admin_splash_put(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiJson(req): ApiJson<SplashReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let v = if req.on { "1" } else { "0" };
-    match st.db.set_setting("splash", v) {
+    match st.db_blocking(move |db| db.set_setting("splash", v)).await {
         Ok(_) => Json(json!({ "ok": true, "splash": req.on })).into_response(),
         Err(e) => internal_error(e),
     }
@@ -143,43 +153,48 @@ pub(super) struct UserIdReq {
 
 pub(super) async fn api_admin_user_delete(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     ApiJson(req): ApiJson<UserIdReq>,
 ) -> Response {
-    let me = match require_admin(&st, &h).await {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
+    let me = admin.clone();
     if me.id == req.id {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "不能删除自己" }))).into_response();
     }
-    let Some(target) = st.db.find_user_by_id(req.id).ok().flatten() else {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "用户不存在" }))).into_response();
-    };
-    if target.role == "admin" {
-        let admins = st.db.list_users().map(|us| us.into_iter().filter(|u| u.role == "admin").count()).unwrap_or(0);
-        if admins <= 1 {
-            return (StatusCode::BAD_REQUEST, Json(json!({ "error": "至少要保留一名管理员" }))).into_response();
+    let del_id = req.id;
+    let outcome = st
+        .db_blocking(move |db| {
+            let Some(target) = db.find_user_by_id(del_id).ok().flatten() else {
+                return Ok(Err("用户不存在"));
+            };
+            if target.role == "admin" {
+                let admins = db.list_users().map(|us| us.into_iter().filter(|u| u.role == "admin").count()).unwrap_or(0);
+                if admins <= 1 {
+                    return Ok(Err("至少要保留一名管理员"));
+                }
+            }
+            db.delete_user(del_id)?;
+            Ok(Ok(()))
+        })
+        .await;
+    match outcome {
+        Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
+        Ok(Err(msg)) => {
+            let code = if msg == "用户不存在" { StatusCode::NOT_FOUND } else { StatusCode::BAD_REQUEST };
+            (code, Json(json!({ "error": msg }))).into_response()
         }
-    }
-    match st.db.delete_user(req.id) {
-        Ok(_) => Json(json!({ "ok": true })).into_response(),
         Err(e) => internal_error(e),
     }
 }
 
 /// Manual trigger: the single "扫描媒体库" button starts the whole pipeline
 /// (scan -> probe -> transcode if needed -> cover -> publish).
-pub(super) async fn api_admin_scan(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
+pub(super) async fn api_admin_scan(State(st): State<Arc<AppState>>, AdminUser(admin): AdminUser) -> Response {
     let started = crate::pipeline::spawn(Arc::clone(&st), false);
     if started {
-        admin_activity_k(&st, &h, "act.scan.trigger", Vec::new(), "手动触发「扫描媒体库」").await;
+        admin_activity_k(&st, admin.username.as_str(), "act.scan.trigger", Vec::new(), "手动触发「扫描媒体库」").await;
     } else {
         st.activity.warn_k(
-            current_user(&st, &h).await.map(|u| u.username).unwrap_or_else(|| "管理员".into()).as_str(),
+            admin.username.as_str(),
             "act.scan.dup",
             Vec::new(),
             "重复点击「扫描媒体库」：已在运行中",
@@ -189,10 +204,7 @@ pub(super) async fn api_admin_scan(State(st): State<Arc<AppState>>, h: HeaderMap
 }
 
 /// Progress snapshot for the admin page (polled while scanning).
-pub(super) async fn api_admin_scan_status(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
+pub(super) async fn api_admin_scan_status(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
     let (pending, failed, published) = st
         .db_blocking(|db| {
             let tc = db.transcode_counts()?;
@@ -214,10 +226,7 @@ pub(super) async fn api_admin_scan_status(State(st): State<Arc<AppState>>, h: He
     .into_response()
 }
 
-pub(super) async fn api_admin_libraries(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
+pub(super) async fn api_admin_libraries(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
     let cfg = st.config();
     let ids: Vec<String> = cfg.libraries.iter().map(|l| l.id.clone()).collect();
     let stats = st.db_blocking(move |db| {
@@ -289,12 +298,9 @@ pub(super) struct LibraryReq {
 
 pub(super) async fn api_admin_library_add(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     ApiJson(req): ApiJson<LibraryReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let name = req.name.trim().to_string();
     let path = req.path.trim().to_string();
     if name.is_empty() || name.chars().count() > 40 {
@@ -314,19 +320,16 @@ pub(super) async fn api_admin_library_add(
     if let Err(e) = persist_config(&st, &cfg) {
         return config_fail(e);
     }
-    admin_activity_k(&st, &h, "act.lib.add", vec![name.clone()], format!("添加媒体库「{}」", name)).await;
+    admin_activity_k(&st, admin.username.as_str(), "act.lib.add", vec![name.clone()], format!("添加媒体库「{}」", name)).await;
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 
 pub(super) async fn api_admin_library_update(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     AxPath(id): AxPath<String>,
     ApiJson(req): ApiJson<LibraryReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let name = req.name.trim().to_string();
     let path = req.path.trim().to_string();
     if name.is_empty() || name.chars().count() > 40 {
@@ -376,18 +379,15 @@ pub(super) async fn api_admin_library_update(
         let data_dir = st.data_dir.clone();
         tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &old_path, &rows)).await.ok();
     }
-    admin_activity_k(&st, &h, "act.lib.update", vec![id.clone()], format!("更新媒体库「{}」", id)).await;
+    admin_activity_k(&st, admin.username.as_str(), "act.lib.update", vec![id.clone()], format!("更新媒体库「{}」", id)).await;
     Json(json!({ "ok": true })).into_response()
 }
 
 pub(super) async fn api_admin_library_delete(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     stop_pipeline(&st).await;
     let mut cfg = (*st.config()).clone();
     let Some(root) = cfg.libraries.iter().find(|l| l.id == id).map(|l| l.path.clone()) else {
@@ -415,7 +415,7 @@ pub(super) async fn api_admin_library_delete(
     // are left behind (the previous code looked in a `data/transcode/` directory that is not used).
     let data_dir = st.data_dir.clone();
     tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &root, &rows)).await.ok();
-    admin_activity_k(&st, &h, "act.lib.delete", vec![id.clone()], format!("删除媒体库「{}」", id)).await;
+    admin_activity_k(&st, admin.username.as_str(), "act.lib.delete", vec![id.clone()], format!("删除媒体库「{}」", id)).await;
     Json(json!({ "ok": true, "removed": removed })).into_response()
 }
 
@@ -446,12 +446,9 @@ pub(super) struct CreateUserReq {
 
 pub(super) async fn api_admin_user_create(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     ApiJson(req): ApiJson<CreateUserReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let username = req.username.trim().to_string();
     if username.chars().count() < 2 || username.chars().count() > 24 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "用户名长度需为 2-24 字" }))).into_response();
@@ -464,18 +461,29 @@ pub(super) async fn api_admin_user_create(
         Some("user") | None => "user",
         _ => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "角色不合法" }))).into_response(),
     };
-    if st.db.find_user_by_name(&username).ok().flatten().is_some() {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "用户名已存在" }))).into_response();
-    }
-    let hash = match auth::hash_password(&req.password) {
-        Ok(h) => h,
-        Err(e) => return internal_error(e),
-    };
-    match st.db.create_user(&username, &hash, role) {
-        Ok(id) => {
-            admin_activity_k(&st, &h, "act.user.create", vec![username.clone()], format!("创建成员「{}」", username)).await;
+    // Argon2 hashing + existence check in one blocking hop.
+    let pw = req.password;
+    let name = username.clone();
+    let role_c = role.to_string();
+    let outcome = st
+        .db_blocking(move |db| {
+            if db.find_user_by_name(&name).ok().flatten().is_some() {
+                return Ok(Err("用户名已存在"));
+            }
+            let hash = auth::hash_password(&pw).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let id = db.create_user(&name, &hash, &role_c)?;
+            Ok(Ok(id))
+        })
+        .await;
+    match outcome {
+        Ok(Ok(id)) => {
+            admin_activity_k(&st, admin.username.as_str(), "act.user.create", vec![username.clone()], format!("创建成员「{}」", username)).await;
             Json(json!({ "ok": true, "id": id })).into_response()
         }
+        Ok(Err("用户名已存在")) => {
+            (StatusCode::BAD_REQUEST, Json(json!({ "error": "用户名已存在" }))).into_response()
+        }
+        Ok(Err(msg)) => internal_error(msg),
         Err(e) => internal_error(e),
     }
 }
@@ -488,30 +496,38 @@ pub(super) struct PasswordReq {
 
 pub(super) async fn api_admin_user_password(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     ApiJson(req): ApiJson<PasswordReq>,
 ) -> Response {
-    let me = match require_admin(&st, &h).await {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
+    let me = admin.clone();
     if req.password.chars().count() < 6 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "密码至少 6 位" }))).into_response();
     }
-    if st.db.find_user_by_id(req.id).ok().flatten().is_none() {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "用户不存在" }))).into_response();
-    }
-    let hash = match auth::hash_password(&req.password) {
-        Ok(h) => h,
+    let reset_id = req.id;
+    let keep_current = req.id == me.id;
+    let pw = req.password;
+    let outcome = st
+        .db_blocking(move |db| {
+            if db.find_user_by_id(reset_id).ok().flatten().is_none() {
+                return Ok(Err("用户不存在"));
+            }
+            let hash = auth::hash_password(&pw).map_err(|e| anyhow::anyhow!("{e}"))?;
+            db.set_user_password(reset_id, &hash)?;
+            if !keep_current {
+                let _ = db.delete_user_sessions(reset_id);
+            }
+            Ok(Ok(()))
+        })
+        .await;
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err("用户不存在")) => {
+            return (StatusCode::NOT_FOUND, Json(json!({ "error": "用户不存在" }))).into_response();
+        }
+        Ok(Err(msg)) => return internal_error(msg),
         Err(e) => return internal_error(e),
-    };
-    if let Err(e) = st.db.set_user_password(req.id, &hash) {
-        return internal_error(e);
     }
-    if req.id != me.id {
-        let _ = st.db.delete_user_sessions(req.id);
-    }
-    admin_activity_k(&st, &h, "act.user.reset", vec![req.id.to_string()], format!("重置成员密码（用户 {}）", req.id)).await;
+    admin_activity_k(&st, admin.username.as_str(), "act.user.reset", vec![req.id.to_string()], format!("重置成员密码（用户 {}）", req.id)).await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -541,12 +557,9 @@ pub(super) struct ServerReq {
 
 pub(super) async fn api_admin_server_put(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     ApiJson(req): ApiJson<ServerReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let host = req.host.trim().to_string();
     if host.is_empty() {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "主机不能为空" }))).into_response();
@@ -639,7 +652,7 @@ pub(super) async fn api_admin_server_put(
     if let Err(e) = persist_config(&st, &cfg) {
         return config_fail(e);
     }
-    admin_activity_k(&st, &h, "act.settings.save", Vec::new(), "修改服务器/媒体设置").await;
+    admin_activity_k(&st, admin.username.as_str(), "act.settings.save", Vec::new(), "修改服务器/媒体设置").await;
     let _ = reindex;
     Json(json!({ "ok": true, "restart_required": restart_required })).into_response()
 }
@@ -658,12 +671,9 @@ pub(super) struct LoggingReq {
 /// Enables/disables writing logs to disk and updates rotation limits. Effective immediately.
 pub(super) async fn api_admin_logging_put(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(admin): AdminUser,
     ApiJson(req): ApiJson<LoggingReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let mut cfg = (*st.config()).clone();
     cfg.logging.enabled = req.enabled;
     if let Some(d) = req.dir {
@@ -682,7 +692,7 @@ pub(super) async fn api_admin_logging_put(
     st.file_log.reconfigure(opts);
     admin_activity_k(
         &st,
-        &h,
+        admin.username.as_str(),
         if req.enabled { "act.logging.enable" } else { "act.logging.disable" },
         Vec::new(),
         if req.enabled { "开启日志落盘" } else { "关闭日志落盘" },
@@ -691,11 +701,8 @@ pub(super) async fn api_admin_logging_put(
     Json(json!({ "ok": true, "log_file_enabled": cfg.logging.enabled })).into_response()
 }
 
-pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
-    admin_activity_k(&st, &h, "act.server.restart", Vec::new(), "重启服务").await;
+pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, AdminUser(admin): AdminUser) -> Response {
+    admin_activity_k(&st, admin.username.as_str(), "act.server.restart", Vec::new(), "重启服务").await;
     let exe = std::env::current_exe();
     let cfg = std::fs::canonicalize(&st.cfg_path).unwrap_or_else(|_| st.cfg_path.clone());
     std::thread::spawn(move || {
@@ -715,11 +722,8 @@ pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, h: Header
     Json(json!({ "ok": true, "restarting": true })).into_response()
 }
 
-pub(super) async fn api_admin_shutdown(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
-    admin_activity_k(&st, &h, "act.server.stop", Vec::new(), "关闭服务").await;
+pub(super) async fn api_admin_shutdown(State(st): State<Arc<AppState>>, AdminUser(admin): AdminUser) -> Response {
+    admin_activity_k(&st, admin.username.as_str(), "act.server.stop", Vec::new(), "关闭服务").await;
     // SIGTERM so the graceful-shutdown path runs (WAL checkpoint, pipeline stop)
     // rather than signalling a group and killing ffmpeg children abruptly.
     std::thread::spawn(|| {
@@ -730,11 +734,8 @@ pub(super) async fn api_admin_shutdown(State(st): State<Arc<AppState>>, h: Heade
     Json(json!({ "ok": true, "stopping": true })).into_response()
 }
 
-pub(super) async fn api_admin_users(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
-    match st.db.list_users() {
+pub(super) async fn api_admin_users(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
+    match st.db_blocking(|db| db.list_users()).await {
         Ok(users) => Json(json!({ "users": users })).into_response(),
         Err(e) => internal_error(e),
     }
@@ -746,25 +747,34 @@ pub(super) struct RoleReq {
     role: String,
 }
 
-pub(super) async fn api_admin_set_role(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJson(req): ApiJson<RoleReq>) -> Response {
-    let me = match require_admin(&st, &h).await {
-        Ok(u) => u,
-        Err(r) => return r,
-    };
+pub(super) async fn api_admin_set_role(State(st): State<Arc<AppState>>, AdminUser(admin): AdminUser, ApiJson(req): ApiJson<RoleReq>) -> Response {
+    let me = admin.clone();
     if req.role != "admin" && req.role != "user" {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "角色不合法" }))).into_response();
     }
     if me.id == req.id {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "不能修改自己的角色" }))).into_response();
     }
-    if st.db.find_user_by_id(req.id).ok().flatten().is_none() {
-        return (StatusCode::NOT_FOUND, Json(json!({ "error": "用户不存在" }))).into_response();
-    }
-    match st.db.set_user_role(req.id, &req.role) {
-        Ok(_) => {
-            admin_activity_k(&st, &h, "act.user.role", vec![req.id.to_string(), req.role.clone()], format!("修改成员角色（用户 {} → {}）", req.id, req.role)).await;
+    let role_id = req.id;
+    let role_to = req.role.clone();
+    match st
+        .db_blocking(move |db| {
+            if db.find_user_by_id(role_id).ok().flatten().is_none() {
+                return Ok(Err("用户不存在"));
+            }
+            db.set_user_role(role_id, &role_to)?;
+            Ok(Ok(()))
+        })
+        .await
+    {
+        Ok(Ok(())) => {
+            admin_activity_k(&st, admin.username.as_str(), "act.user.role", vec![req.id.to_string(), req.role.clone()], format!("修改成员角色（用户 {} → {}）", req.id, req.role)).await;
             Json(json!({ "ok": true })).into_response()
         }
+        Ok(Err("用户不存在")) => {
+            (StatusCode::NOT_FOUND, Json(json!({ "error": "用户不存在" }))).into_response()
+        }
+        Ok(Err(msg)) => internal_error(msg),
         Err(e) => internal_error(e),
     }
 }
@@ -780,12 +790,9 @@ pub(super) struct CustomButtonReq {
 
 pub(super) async fn api_admin_custom_button_put(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiJson(req): ApiJson<CustomButtonReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let label: String = req.label.unwrap_or_default().trim().chars().take(40).collect();
     let kind = req.kind.unwrap_or_default();
     if !matches!(kind.as_str(), "link" | "markdown" | "console") {
@@ -816,19 +823,26 @@ pub(super) async fn api_admin_custom_button_put(
         ("custom_btn_payload", payload.clone()),
         ("custom_btn_admin_only", if admin_only { "1".into() } else { "0".into() }),
     ];
-    for (k, v) in pairs {
-        if let Err(e) = st.db.set_setting(k, &v) {
-            return internal_error(e);
+    if let Err(e) = st.db_blocking(move |db| {
+        for (k, v) in &pairs {
+            db.set_setting(k, v.as_str())?;
         }
+        Ok(())
+    }).await {
+        return internal_error(e);
     }
-    Json(json!({ "ok": true, "custom_button": custom_button_json(&st) })).into_response()
+    // Admin-only handler: the caller just set these values, echo them without another read.
+    Json(json!({ "ok": true, "custom_button": {
+        "enabled": req.enabled,
+        "label": label,
+        "kind": kind,
+        "payload": payload,
+        "admin_only": admin_only,
+    } })).into_response()
 }
 
 /// GET /api/admin/problems?kind=probe&limit=50&offset=0 — files needing manual attention.
-pub(super) async fn api_admin_problems(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<ProblemsQuery>) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
+pub(super) async fn api_admin_problems(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser, ApiQuery(q): ApiQuery<ProblemsQuery>) -> Response {
     let kind = q.kind.clone().unwrap_or_else(|| "probe".into());
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
@@ -886,10 +900,7 @@ pub(super) struct ProblemsQuery {
     offset: Option<i64>,
 }
 
-pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
+pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
     let cfg = st.config();
     let ids: Vec<String> = cfg.libraries.iter().map(|l| l.id.clone()).collect();
     let (stats, user_total, transcode_pending, transcode_failed, pending_pipeline) = st
@@ -938,12 +949,9 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
 
 pub(super) async fn api_admin_thumbnails_status(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
-    let cover_candidates = st.db.cover_candidate_count().unwrap_or(0);
+    let cover_candidates = st.db_blocking(|db| db.cover_candidate_count()).await.unwrap_or(0);
     let active = match st.thumb_inflight.lock() {
         Ok(inflight) => inflight.len(),
         Err(e) => {
@@ -969,12 +977,9 @@ fn log_level_param(q: &LogQuery) -> Option<&str> {
 /// In-memory pipeline log (ring buffer, default 500 records, oldest dropped first).
 pub(super) async fn api_admin_logs(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiQuery(q): ApiQuery<LogQuery>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let (logs, summary) = st.logs.filtered(log_level_param(&q));
     Json(json!({
         "logs": logs,
@@ -984,24 +989,20 @@ pub(super) async fn api_admin_logs(
     .into_response()
 }
 
-pub(super) async fn api_admin_logs_clear(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
+pub(super) async fn api_admin_logs_clear(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
     st.logs.lines.clear();
-    *st.logs.summary.lock().unwrap() = crate::logs::PipelineLogSummary::default();
+    *st.logs.summary.lock().unwrap_or_else(|e| e.into_inner()) = crate::logs::PipelineLogSummary::default();
+    // Also drop the on-disk copies so a restart cannot resurrect cleared records.
+    st.file_log.truncate_files();
     Json(json!({ "ok": true, "remaining": st.logs.lines.len() })).into_response()
 }
 
 /// In-memory activity feed (logins, playback, favorites, admin operations; default 500 records).
 pub(super) async fn api_admin_activity(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiQuery(q): ApiQuery<LogQuery>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     let entries = st.activity.filtered(log_level_param(&q));
     Json(json!({
         "activity": entries,
@@ -1010,11 +1011,9 @@ pub(super) async fn api_admin_activity(
     .into_response()
 }
 
-pub(super) async fn api_admin_activity_clear(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
+pub(super) async fn api_admin_activity_clear(State(st): State<Arc<AppState>>, AdminUser(_admin): AdminUser) -> Response {
     st.activity.lines.clear();
+    st.file_log.truncate_files();
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -1029,12 +1028,9 @@ pub(super) struct LogLimitReq {
 
 pub(super) async fn api_admin_log_limit(
     State(st): State<Arc<AppState>>,
-    h: HeaderMap,
+    AdminUser(_admin): AdminUser,
     ApiJson(req): ApiJson<LogLimitReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h).await {
-        return r;
-    }
     if !(1..=5000).contains(&req.limit) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "日志条数需在 1-5000 之间" }))).into_response();
     }
@@ -1046,10 +1042,8 @@ pub(super) async fn api_admin_log_limit(
 }
 
 /// Same as [`admin_activity`], but carries an i18n key so the client can render it in English.
-pub(super) async fn admin_activity_k(st: &AppState, h: &HeaderMap, key: &str, args: Vec<String>, msg: impl Into<String>) {
-    let who = current_user(st, h)
-        .await
-        .map(|u| u.username)
-        .unwrap_or_else(|| "管理员".to_string());
-    st.activity.info_k(&who, key, args, msg);
+/// Records an admin activity entry for the middleware-verified administrator. No database
+/// access: the username comes from the `AdminUser` extractor at the call site.
+pub(super) async fn admin_activity_k(st: &AppState, who: &str, key: &str, args: Vec<String>, msg: impl Into<String>) {
+    st.activity.info_k(who, key, args, msg);
 }

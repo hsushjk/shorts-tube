@@ -62,6 +62,9 @@ async fn main() -> Result<()> {
         tracing::info!("已生成默认配置: {}", cfg_path.display());
     }
     let cfg = config::Config::load(&cfg_path)?;
+    if let Err(msg) = cfg.validate() {
+        anyhow::bail!("配置校验失败（{}）：{msg}", cfg_path.display());
+    }
     let data_dir = cfg.data_dir();
     std::fs::create_dir_all(data_dir.join("thumbs"))?;
     // The data dir holds the DB (password hashes, sessions) and media derivatives: owner-only.

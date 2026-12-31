@@ -90,7 +90,7 @@ pub(super) async fn api_feed(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQ
                 None
             };
             let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
-            fill_progress(&st, user.as_ref(), &mut page);
+            fill_progress(&st, user.as_ref(), &mut page).await;
             Json(json!({ "videos": page, "seed": seed, "next_cursor": next_cursor })).into_response()
         }
         Err(e) => internal_error(e),
@@ -154,7 +154,7 @@ pub(super) async fn api_search(State(st): State<Arc<AppState>>, h: HeaderMap, Ap
                 None
             };
             let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
-            fill_progress(&st, user.as_ref(), &mut page);
+            fill_progress(&st, user.as_ref(), &mut page).await;
             Json(json!({ "videos": page, "total": total, "next_cursor": next_cursor })).into_response()
         }
         Err(e) => internal_error(e),
@@ -241,7 +241,7 @@ pub(super) async fn api_category(State(st): State<Arc<AppState>>, h: HeaderMap, 
     match result {
         Ok(rows) => {
             let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
-            fill_progress(&st, user.as_ref(), &mut page);
+            fill_progress(&st, user.as_ref(), &mut page).await;
             Json(json!({ "videos": page, "seed": seed })).into_response()
         }
         Err(e) => internal_error(e),
@@ -274,7 +274,7 @@ pub(super) async fn api_likes(State(st): State<Arc<AppState>>, h: HeaderMap, Api
     match result {
         Ok((total, rows)) => {
             let mut videos: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
-            fill_progress(&st, Some(&user), &mut videos);
+            fill_progress(&st, Some(&user), &mut videos).await;
             Json(json!({ "videos": videos, "total": total, "limit": limit, "offset": offset })).into_response()
         }
         Err(e) => internal_error(e),
@@ -314,7 +314,7 @@ pub(super) async fn api_history(State(st): State<Arc<AppState>>, h: HeaderMap, A
                     dto
                 })
                 .collect();
-            fill_progress(&st, Some(&user), &mut dtos);
+            fill_progress(&st, Some(&user), &mut dtos).await;
             let videos: Vec<serde_json::Value> = dtos
                 .into_iter()
                 .map(|dto| serde_json::to_value(dto).unwrap())
@@ -393,10 +393,10 @@ pub(super) struct LikeReq {
 pub(super) async fn api_media_one(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
     let user = current_user(&st, &h).await;
     let cfg = st.config();
-    match authorized_ready_media(&st, user.as_ref(), id) {
+    match authorized_ready_media(&st, user.as_ref(), id).await {
         Some((media, _)) => {
             let mut one = vec![to_dto(&cfg, media)];
-            fill_progress(&st, user.as_ref(), &mut one);
+            fill_progress(&st, user.as_ref(), &mut one).await;
             Json(json!({ "video": one.remove(0) })).into_response()
         }
         None => (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response(),

@@ -41,11 +41,12 @@ jobs:
         # “Cannot use import statement outside a module”；先复制成 .mjs 再校验。
         run: |
           tmp="$(mktemp -d)"
-          for f in web/static/*.js; do
-            base="$(basename "$f" .js)"
+          # Recurse: split modules live in web/static/{admin,player,i18n}/.
+          while IFS= read -r -d '' f; do
+            base="$(echo "${f#web/static/}" | tr '/' '_' | sed 's/\.js$//')"
             cp "$f" "$tmp/$base.mjs"
             node --check "$tmp/$base.mjs"
-          done
+          done < <(find web/static -name '*.js' -print0)
           rm -rf "$tmp"
           for f in tests/*.mjs; do node --check "$f"; done
 
@@ -54,6 +55,11 @@ jobs:
         # on developer machines.
         run: |
           (cd web && npm ci --silent --no-audit --no-fund && npx --no-install eslint static)
+
+      - name: Frontend node tests (i18n catalogue, module loading)
+        run: |
+          node tests/i18n-catalog.mjs
+          node tests/frontend-modules.mjs
 
       - name: Lint
         run: cargo clippy --release --locked --all-targets -- -D warnings

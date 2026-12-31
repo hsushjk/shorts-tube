@@ -164,3 +164,6 @@ impl Db {
         Ok(n)
     }
 }
+
+impl User {
+}

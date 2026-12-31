@@ -1,8 +1,14 @@
 use super::*;
 
 
-pub(super) fn authorized_media(st: &AppState, user: Option<&User>, media_id: i64) -> Option<(VideoRow, PathBuf)> {
-    let media = st.db.get_media(media_id).ok().flatten()?;
+/// Resolves a visible media row and its absolute path. The DB lookup runs on the blocking pool;
+/// visibility comes from config, so the rest stays synchronous.
+pub(super) async fn authorized_media(st: &AppState, user: Option<&User>, media_id: i64) -> Option<(VideoRow, PathBuf)> {
+    let media = match st.db_blocking(move |db| db.get_media(media_id)).await {
+        // DB error -> treat as not found (Option::None).
+        Ok(Some(row)) => row,
+        _ => return None,
+    };
     let visible_ids: Vec<String> = st.visible_libraries(user).iter().map(|l| l.id.clone()).collect();
     if !visible_ids.contains(&media.library_id) {
         return None;
@@ -14,8 +20,8 @@ pub(super) fn authorized_media(st: &AppState, user: Option<&User>, media_id: i64
 
 /// Same as `authorized_media`, but also hides entries that are not published yet (pending/retired)
 /// unless the caller is an administrator. Media streams report "still transcoding" themselves.
-pub(super) fn authorized_ready_media(st: &AppState, user: Option<&User>, media_id: i64) -> Option<(VideoRow, PathBuf)> {
-    let (media, path) = authorized_media(st, user, media_id)?;
+pub(super) async fn authorized_ready_media(st: &AppState, user: Option<&User>, media_id: i64) -> Option<(VideoRow, PathBuf)> {
+    let (media, path) = authorized_media(st, user, media_id).await?;
     if media.status != crate::db::STATUS_READY && !user.map(crate::auth::is_admin).unwrap_or(false) {
         return None;
     }
@@ -24,7 +30,7 @@ pub(super) fn authorized_ready_media(st: &AppState, user: Option<&User>, media_i
 
 pub(super) async fn stream_video(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
     let user = current_user(&st, &h).await;
-    let Some((media, path)) = authorized_media(&st, user.as_ref(), id) else {
+    let Some((media, path)) = authorized_media(&st, user.as_ref(), id).await else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     // Entries waiting for conversion are not listed anywhere; direct requests get a clear answer.
@@ -55,7 +61,7 @@ pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, 
     if !req.position.is_finite() || !req.duration.is_finite() || req.position < 0.0 {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "请求参数不合法" }))).into_response();
     }
-    let Some((media, _)) = authorized_media(&st, Some(&user), req.media_id) else {
+    let Some((media, _)) = authorized_media(&st, Some(&user), req.media_id).await else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     let pos = req.position.min(86400.0);
@@ -67,10 +73,14 @@ pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, 
     }
     // Ignore positions within 2 seconds of the start or end, and clear any existing bookmark.
     if pos < 2.0 || pos > dur - 2.0 {
-        let _ = st.db.delete_progress(user.id, media.id);
+        let uid = user.id;
+    let mid = media.id;
+    let _ = st.db_blocking(move |db| db.delete_progress(uid, mid)).await;
         return Json(json!({ "ok": true, "saved": false })).into_response();
     }
-    match st.db.set_progress(user.id, media.id, pos, dur) {
+    let uid = user.id;
+    let mid = media.id;
+    match st.db_blocking(move |db| db.set_progress(uid, mid, pos, dur)).await {
         Ok(()) => Json(json!({ "ok": true, "saved": true })).into_response(),
         Err(e) => internal_error(e),
     }
@@ -78,7 +88,7 @@ pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, 
 
 pub(super) async fn get_poster(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
     let user = current_user(&st, &h).await;
-    let Some((_media, src_path)) = authorized_ready_media(&st, user.as_ref(), id) else {
+    let Some((_media, src_path)) = authorized_ready_media(&st, user.as_ref(), id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let thumb = st.thumb_path(id);
@@ -97,7 +107,7 @@ pub(super) async fn get_poster(State(st): State<Arc<AppState>>, h: HeaderMap, Ax
                 .unwrap_or(false);
             crate::thumbs::release_thumb(&st, id);
             if ok {
-                let _ = st.db.set_thumb_ready(id);
+                let _ = st.db_blocking(move |db| db.set_thumb_ready(id)).await;
             }
         } else {
             for _ in 0..40 {
@@ -146,7 +156,7 @@ pub(super) async fn get_ass(
     ApiQuery(q): ApiQuery<TrackQuery>,
 ) -> Response {
     let user = current_user(&st, &h).await;
-    let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id) else {
+    let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id).await else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     let tracks = subs::parse_subs(&media.subs);
@@ -218,7 +228,7 @@ pub(super) async fn get_sub(
     AxPath((id, idx)): AxPath<(i64, usize)>,
 ) -> Response {
     let user = current_user(&st, &h).await;
-    let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id) else {
+    let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id).await else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     let tracks = subs::parse_subs(&media.subs);

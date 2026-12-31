@@ -148,6 +148,8 @@ enum FileCmd {
     Reconfigure(FileLogOptions),
     /// Acknowledge once every line queued before this command has been written.
     Flush(std::sync::mpsc::Sender<()>),
+    /// Truncate both log files on disk (admin "clear" buttons) and acknowledge.
+    Truncate(std::sync::mpsc::Sender<()>),
 }
 
 struct WriterFile {
@@ -257,6 +259,17 @@ impl FileLog {
                             }
                             let _ = ack.send(());
                         }
+                        FileCmd::Truncate(ack) => {
+                            writer.files = [None, None];
+                            let dir = writer.base.join(&writer.opts.dir);
+                            for kind in LOG_KINDS {
+                                let _ = std::fs::remove_file(dir.join(format!("{kind}.log")));
+                                for i in 1..=writer.opts.max_files {
+                                    let _ = std::fs::remove_file(dir.join(format!("{kind}.log.{i}")));
+                                }
+                            }
+                            let _ = ack.send(());
+                        }
                     }
                 }
             })
@@ -274,10 +287,39 @@ impl FileLog {
     }
 
     /// Applies new options: toggles the enabled flag immediately and asks the writer thread to
-    /// switch directory/limits. Cheap enough to call from a request handler.
+    /// switch directory/limits. Waits (bounded) for the writer to acknowledge so the flag and
+    /// the writer state can never diverge, even when the queue is full.
     pub fn reconfigure(&self, opts: FileLogOptions) {
         self.enabled.store(opts.enabled, Ordering::Relaxed);
-        let _ = self.tx.try_send(FileCmd::Reconfigure(opts));
+        let (tx, rx) = std::sync::mpsc::channel();
+        // Try to append after a Flush marker so earlier lines stay in the old configuration.
+        if self.tx.try_send(FileCmd::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+        }
+        // Reconfigure is small; retry briefly so a momentarily full queue cannot strand the flag.
+        for _ in 0..50 {
+            match self.tx.try_send(FileCmd::Reconfigure(opts.clone())) {
+                Ok(()) => return,
+                Err(TrySendError::Full(_)) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(TrySendError::Disconnected(_)) => return,
+            }
+        }
+    }
+
+    /// Removes the on-disk log files (both kinds, including rotated backups). Waits for the
+    /// writer to finish queued lines first so nothing recreates the files afterwards.
+    pub fn truncate_files(&self) {
+        if !self.enabled() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.tx.try_send(FileCmd::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+        }
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        if self.tx.try_send(FileCmd::Truncate(tx2)).is_ok() {
+            let _ = rx2.recv_timeout(std::time::Duration::from_millis(500));
+        }
     }
 
     /// Waits (bounded) until lines queued so far have been written. Used on shutdown and in tests.
@@ -717,6 +759,58 @@ mod file_tests {
             for line in std::fs::read_to_string(dir.join(f)).unwrap().lines() {
                 serde_json::from_str::<LogEntry>(line).expect("line must be complete JSON");
             }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+#[test]
+    fn truncate_files_removes_disk_logs() {
+        let base = tmp_dir("trunc");
+        let fl = FileLog::start(base.clone(), FileLogOptions { enabled: true, ..Default::default() });
+        let logs = PipelineLogs::new(10);
+        let act = ActivityLog::new(10);
+        logs.attach_file(Arc::clone(&fl));
+        act.attach_file(Arc::clone(&fl));
+        logs.info_k("", Vec::new(), "line-one");
+        act.info_k("bob", "", Vec::new(), "login");
+        fl.flush();
+        assert!(base.join("logs/pipeline.log").exists());
+        assert!(base.join("logs/activity.log").exists());
+        // Admin "clear": memory + disk must both forget.
+        logs.lines.clear();
+        act.lines.clear();
+        fl.truncate_files();
+        assert!(!base.join("logs/pipeline.log").exists(), "pipeline.log must be removed");
+        assert!(!base.join("logs/activity.log").exists(), "activity.log must be removed");
+        // The writer keeps working afterwards: new lines create fresh files.
+        logs.info_k("", Vec::new(), "after-clear");
+        fl.flush();
+        let content = std::fs::read_to_string(base.join("logs/pipeline.log")).unwrap();
+        assert!(content.contains("after-clear"));
+        assert!(!content.contains("line-one"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reconfigure_survives_full_queue() {
+        let base = tmp_dir("reconf-full");
+        let fl = FileLog::start(base.clone(), FileLogOptions { enabled: false, ..Default::default() });
+        // Flood the queue while disabled (push() no-ops when disabled, so instead toggle on and
+        // flood, then disable: the disable must land even with a full queue).
+        fl.reconfigure(FileLogOptions { enabled: true, ..Default::default() });
+        let logs = PipelineLogs::new(10);
+        logs.attach_file(Arc::clone(&fl));
+        for i in 0..(LOG_QUEUE + 50) {
+            logs.info_k("", Vec::new(), format!("flood-{i}"));
+        }
+        fl.reconfigure(FileLogOptions { enabled: false, ..Default::default() });
+        assert!(!fl.enabled(), "disable must land even after a queue flood");
+        logs.info_k("", Vec::new(), "must-not-write");
+        std::thread::sleep(Duration::from_millis(120));
+        let path = base.join("logs/pipeline.log");
+        if path.exists() {
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(!content.contains("must-not-write"));
         }
         let _ = std::fs::remove_dir_all(&base);
     }

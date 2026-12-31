@@ -263,17 +263,31 @@ async fn serve_favicon() -> Response {
     ([(header::LOCATION, "/static/icons/icon.svg")], StatusCode::FOUND).into_response()
 }
 
+/// Marker type: the admin user verified by [`admin_guard_mw`]. Handlers read it via
+/// [`require_admin`] instead of issuing a second session lookup per request.
+#[derive(Clone)]
+pub(crate) struct VerifiedAdmin(pub User);
+
 /// Defence in depth for the admin API: every `/api/admin/*` request is checked here, so a handler
-/// that forgets its own `require_admin` call can no longer expose an admin action.
+/// that forgets its own `require_admin` call can no longer expose an admin action. The verified
+/// user is stored in the request extensions so `require_admin` reuses it without a second
+/// database round-trip.
 async fn admin_guard_mw(
     State(st): State<Arc<AppState>>,
-    req: AxRequest,
+    mut req: AxRequest,
     next: axum::middleware::Next,
 ) -> Response {
     if req.uri().path().starts_with("/api/admin/") {
-        let h = req.headers().clone();
-        if let Err(r) = require_admin(&st, &h).await {
-            return r;
+        match current_user(&st, req.headers()).await {
+            Some(u) if auth::is_admin(&u) => {
+                req.extensions_mut().insert(VerifiedAdmin(u));
+            }
+            Some(_) => {
+                return (StatusCode::FORBIDDEN, Json(json!({ "error": "需要管理员权限" }))).into_response();
+            }
+            None => {
+                return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
+            }
         }
     }
     next.run(req).await
@@ -301,8 +315,9 @@ async fn access_log_mw(req: AxRequest, next: axum::middleware::Next) -> Response
 async fn healthz(State(st): State<Arc<AppState>>) -> Response {
     // Readiness, not just liveness: a wedged or read-only database must show up here so a
     // monitor (or supervisor restart loop) can act instead of a permanent "ok".
-    let db_ok = st.db.ping();
-    let maintenance = st.db.get_setting("maintenance").ok().flatten().as_deref() == Some("1");
+    let probe = st.db_blocking(|db| Ok((db.ping(), db.get_setting("maintenance").ok().flatten()))).await.unwrap_or((false, None));
+    let (db_ok, maint_setting) = probe;
+    let maintenance = maint_setting.as_deref() == Some("1");
     let status = if !db_ok { "degraded" } else if maintenance { "maintenance" } else { "ok" };
     let code = if db_ok { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
     (
@@ -328,7 +343,10 @@ async fn maintenance_mw(
     if !path.starts_with("/api/") {
         return next.run(req).await;
     }
-    let on = st.db.get_setting("maintenance").ok().flatten().as_deref() == Some("1");
+    let on = st
+        .db_blocking(|db| Ok(db.get_setting("maintenance").ok().flatten().as_deref() == Some("1")))
+        .await
+        .unwrap_or(false);
     if !on {
         return next.run(req).await;
     }
@@ -499,10 +517,11 @@ fn to_dto(cfg: &Config, v: VideoRow) -> VideoDto {
 }
 
 /// Injects the current user's resume position into a batch of VideoDto values (nonzero, non-trailing only).
-fn fill_progress(st: &AppState, user: Option<&User>, list: &mut [VideoDto]) {
+async fn fill_progress(st: &AppState, user: Option<&User>, list: &mut [VideoDto]) {
     let Some(user) = user else { return };
     let ids: Vec<i64> = list.iter().map(|d| d.id).collect();
-    let Ok(map) = st.db.progress_map(user.id, &ids) else { return };
+    let uid = user.id;
+    let Ok(map) = st.db_blocking(move |db| db.progress_map(uid, &ids)).await else { return };
     for d in list.iter_mut() {
         if let Some((pos, dur)) = map.get(&d.id) {
             if *pos > 0.0 && (*dur <= 0.0 || *pos < *dur - 2.0) {
@@ -562,6 +581,35 @@ fn too_many_requests() -> Response {
     (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "请求过于频繁，请稍后再试" }))).into_response()
 }
 
+/// Extractor for admin handlers: reuses the user verified by `admin_guard_mw` when present
+/// (the normal path for /api/admin/* routes), otherwise performs the check itself. Handlers
+/// that already call this therefore never do a second session lookup on admin routes.
+pub(crate) struct AdminUser(pub User);
+
+impl<S> FromRequestParts<S> for AdminUser
+where
+    S: Send + Sync,
+{
+    type Rejection = Response;
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        if let Some(va) = parts.extensions.get::<VerifiedAdmin>() {
+            return Ok(AdminUser(va.0.clone()));
+        }
+        let st = parts
+            .extensions
+            .get::<Arc<AppState>>()
+            .cloned()
+            .expect("AppState missing from extensions");
+        match current_user(&st, &parts.headers).await {
+            Some(u) if auth::is_admin(&u) => Ok(AdminUser(u)),
+            Some(_) => Err((StatusCode::FORBIDDEN, Json(json!({ "error": "需要管理员权限" }))).into_response()),
+            None => Err((StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response()),
+        }
+    }
+}
+
+/// Handler-side guard kept for call sites outside /api/admin/*; on admin routes it resolves
+/// from the middleware-verified user with no extra database access.
 async fn require_admin(st: &AppState, h: &HeaderMap) -> Result<User, Response> {
     match current_user(st, h).await {
         Some(u) if auth::is_admin(&u) => Ok(u),

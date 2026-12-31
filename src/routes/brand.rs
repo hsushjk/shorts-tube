@@ -3,16 +3,20 @@ use super::*;
 
 /// Effective branding: config provides defaults; admin page changes (settings table and
 /// data/brand/ icons) override them.
-pub(super) fn effective_brand(st: &AppState) -> serde_json::Value {
+pub(super) async fn effective_brand(st: &AppState) -> serde_json::Value {
     let cfg = st.config();
-    let name = st
-        .db
-        .get_setting("brand_name")
-        .ok()
-        .flatten()
+    let (name_setting, version) = st
+        .db_blocking(|db| {
+            Ok((
+                db.get_setting("brand_name").ok().flatten(),
+                db.get_setting("brand_version").ok().flatten().unwrap_or_default(),
+            ))
+        })
+        .await
+        .unwrap_or((None, String::new()));
+    let name = name_setting
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| cfg.branding.name.clone());
-    let version = st.db.get_setting("brand_version").ok().flatten().unwrap_or_default();
     let custom = st.data_dir.join("brand").join("icon-512.png").exists();
     let logo = if custom {
         format!("/brand/logo.png?v={version}")
@@ -34,7 +38,7 @@ pub(super) fn effective_brand(st: &AppState) -> serde_json::Value {
 }
 
 pub(super) async fn serve_manifest(State(st): State<Arc<AppState>>) -> Response {
-    let b = effective_brand(&st);
+    let b = effective_brand(&st).await;
     let v = b["version"].as_str().unwrap_or("").to_string();
     let custom = b["custom"].as_bool().unwrap_or(false);
     let icons = if custom {
@@ -110,7 +114,7 @@ pub(super) async fn api_admin_branding_get(State(st): State<Arc<AppState>>, h: H
         return r;
     }
     let cfg = st.config();
-    let b = effective_brand(&st);
+    let b = effective_brand(&st).await;
     Json(json!({
         "name": b["name"],
         "tagline": cfg.branding.tagline,
@@ -166,7 +170,7 @@ pub(super) async fn api_admin_branding_put(
         if name.chars().count() > 40 {
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": "名称过长（最多 40 字）" }))).into_response();
         }
-        if let Err(e) = st.db.set_setting("brand_name", &name) {
+        if let Err(e) = st.db_blocking(move |db| db.set_setting("brand_name", name.as_str())).await {
             return internal_error(e);
         }
     }
@@ -216,13 +220,13 @@ pub(super) async fn api_admin_branding_put(
         match out {
             Ok(Ok(())) => {
                 let v = chrono::Utc::now().timestamp_millis().to_string();
-                let _ = st.db.set_setting("brand_version", &v);
+                let _ = st.db_blocking(move |db| db.set_setting("brand_version", v.as_str())).await;
             }
             Ok(Err(e)) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
             Err(e) => return internal_error(e),
         }
     }
-    let b = effective_brand(&st);
+    let b = effective_brand(&st).await;
     Json(json!({ "ok": true, "name": b["name"], "logo": b["logo"], "version": b["version"], "custom": b["custom"] }))
         .into_response()
 }
@@ -237,6 +241,6 @@ pub(super) async fn api_admin_branding_reset(State(st): State<Arc<AppState>>, h:
             return internal_error(e);
         }
     }
-    let _ = st.db.set_setting("brand_version", "");
-    Json(json!({ "ok": true, "brand": effective_brand(&st) })).into_response()
+    let _ = st.db_blocking(|db| db.set_setting("brand_version", "")).await;
+    Json(json!({ "ok": true, "brand": effective_brand(&st).await })).into_response()
 }

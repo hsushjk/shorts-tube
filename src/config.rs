@@ -412,6 +412,16 @@ mod tests {
     }
 
     #[test]
+    fn main_config_validate_rejects_bad_logging_dir() {
+        // The startup path (main.rs) calls validate(); a hand-edited bad dir must be rejected.
+        let mut cfg = Config::default();
+        cfg.logging.dir = "../../etc".into();
+        assert!(cfg.validate().is_err());
+        cfg.logging.dir = "logs".into();
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
     fn logging_validation_rejects_bad_dir_and_limits() {
         let mut cfg = Config::default();
         cfg.logging.dir = "../escape".into();
