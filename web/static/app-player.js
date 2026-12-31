@@ -9,8 +9,8 @@ export * from "./player/tracks.js";
 export * from "./player/debug.js";
 
 import { hooks } from "./app-core.js";
-import { loadFeed, pauseAll, resumeActive } from "./player/feed.js";
+import { ensurePlaying, loadFeed, pauseAll, resumeActive } from "./player/feed.js";
 import { applyImmersive, applyLoop, syncCapsules } from "./player/playback.js";
 import { syncDebug } from "./player/debug.js";
 
-Object.assign(hooks, { applyImmersive, applyLoop, loadFeed, pauseAll, resumeActive, syncCapsules, syncDebug });
+Object.assign(hooks, { applyImmersive, applyLoop, ensurePlaying, loadFeed, pauseAll, resumeActive, syncCapsules, syncDebug });

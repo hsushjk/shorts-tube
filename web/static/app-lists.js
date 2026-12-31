@@ -1,7 +1,7 @@
 /* Search / history / likes lists and view switching. */
 import { $, PAGE_SIZE, api, applyAnnouncement, dayLabel, escapeHtml, fmtDay, hooks, refreshMe, renderMaint, renderSide, state, toast, toggleDrawer, toggleSide } from "./app-core.js";
 import { dmCards } from "./app-ass.js";
-import { appendVideos, buildCard, loadFeed, pauseAll, pauseRO, resumeActive, setActive } from "./app-player.js";
+import { appendVideos, buildCard, ensurePlaying, loadFeed, pauseAll, pauseRO, resumeActive, setActive } from "./app-player.js";
 import { stopScanPolling, updateAdminDirtyUI, updateAdminSaveVisibility } from "./app-admin.js";
 
 
@@ -351,7 +351,9 @@ export function switchView(view) {
       state.feedStale = false;
       loadFeed(true).catch(() => {});
     } else {
-      resumeActive();
+      // Returning from another view: use ensurePlaying so an active card whose source was never
+      // attached (or was dropped) gets one instead of staying black.
+      if (state.activeIndex >= 0) ensurePlaying(); else resumeActive();
     }
   }
 }

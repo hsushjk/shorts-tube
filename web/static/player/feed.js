@@ -74,7 +74,16 @@ export function setActive(index) {
   // while the DOM is empty, and claiming an index without a card left the first video black.
   const card = cards[index];
   if (!card) return;
-  if (index === state.activeIndex) return;
+  if (index === state.activeIndex) {
+    // Already active: still repair a card whose source was never attached (a reset can rebuild the
+    // DOM while the index stays the same), otherwise the video would stay black with no request.
+    const cur = card.querySelector("video");
+    if (cur && !cur.dataset.loaded) {
+      attachSource(card);
+      playWithFallback(cur);
+    }
+    return;
+  }
   if (state.activeIndex >= 0 && cards[state.activeIndex]) {
     const prevCard = cards[state.activeIndex];
     const prevVideo = prevCard.querySelector("video");

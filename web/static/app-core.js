@@ -466,6 +466,8 @@ export function toggleSide(force) {
   if (open) {
     hooks.pauseAll?.();
     refreshMe().then(renderSide);
+  } else if (hooks.ensurePlaying) {
+    hooks.ensurePlaying();
   } else {
     hooks.resumeActive?.();
   }
