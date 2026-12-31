@@ -210,17 +210,35 @@ async fn main() -> Result<()> {
     tracing::info!("shorts-tube 已启动 http://{addr}  (配置: {})", cfg_path.display());
 
     let app = routes::app(Arc::clone(&state));
+    // The graceful-shutdown future only resolves once every connection has finished. A client
+    // streaming a long video can hold a connection open for hours, and supervisord sends SIGKILL
+    // after stopwaitsecs (10 s by default) — which would skip the pipeline stop and WAL
+    // checkpoint below. Bound the drain from the moment the signal arrives (not from startup),
+    // then continue with the cleanup regardless.
+    let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let server = axum::serve(
         listener,
         app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal());
-
-    // On SIGTERM/SIGINT, stop background work immediately and exit rather than waiting for
-    // in-flight video Range streams to finish: a client watching a long clip can hold a
-    // connection open for hours, and a slow exit makes a supervisor restart loop (or skips
-    // the WAL checkpoint when the supervisor sends SIGKILL).
-    server.await?;
+    .with_graceful_shutdown({
+        let shutdown_tx = shutdown_tx.clone();
+        async move {
+            shutdown_signal().await;
+            let _ = shutdown_tx.send(true);
+        }
+    });
+    let server = std::future::IntoFuture::into_future(server);
+    tokio::pin!(server);
+    let drain_grace = async {
+        let _ = shutdown_rx.wait_for(|v| *v).await;
+        tokio::time::sleep(std::time::Duration::from_secs(SHUTDOWN_GRACE_SECS)).await;
+    };
+    tokio::select! {
+        res = &mut server => res?,
+        _ = drain_grace => {
+            tracing::warn!("停机宽限期（{SHUTDOWN_GRACE_SECS} 秒）结束，仍有连接未结束，强制退出");
+        }
+    }
     tracing::info!("HTTP 服务已停止，正在停止后台任务…");
     routes::stop_pipeline_for_shutdown(&state).await;
     state.file_log.flush();
@@ -228,6 +246,10 @@ async fn main() -> Result<()> {
     tracing::info!("已退出");
     Ok(())
 }
+
+/// Maximum time to wait for in-flight HTTP connections to finish after SIGTERM/SIGINT.
+/// Must stay below supervisord's default stopwaitsecs (10 s) plus the cleanup time.
+const SHUTDOWN_GRACE_SECS: u64 = 5;
 
 /// Resolves on Ctrl+C or SIGTERM (what supervisord/systemd send).
 async fn shutdown_signal() {

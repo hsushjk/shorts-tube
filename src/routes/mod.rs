@@ -118,30 +118,35 @@ fn client_ip(st: &AppState, h: &HeaderMap, addr: SocketAddr) -> String {
 }
 
 /// Public wrapper used by main() during graceful shutdown.
+///
+/// The total budget is kept short: the HTTP drain grace and this call must together stay below
+/// supervisord's `stopwaitsecs` (10 s by default), otherwise the process is SIGKILLed before the
+/// WAL checkpoint runs.
 pub async fn stop_pipeline_for_shutdown(st: &Arc<AppState>) {
-    stop_pipeline(st).await;
+    stop_pipeline_within(st, Duration::from_secs(4)).await;
 }
 
 /// Cancels the running pipeline (if any) and waits briefly until it stops.
 /// Saving settings or changing libraries never starts a scan by itself; the administrator
 /// triggers scans manually with the "扫描媒体库" button (or the idle auto scan runs when enabled).
 async fn stop_pipeline(st: &Arc<AppState>) {
+    stop_pipeline_within(st, Duration::from_secs(15)).await;
+}
+
+/// Cancels the pipeline and waits at most `budget` in total (cancel propagation + thread join).
+async fn stop_pipeline_within(st: &Arc<AppState>, budget: Duration) {
+    let deadline = tokio::time::Instant::now() + budget;
     st.pipeline.cancel_flag().store(true, std::sync::atomic::Ordering::SeqCst);
-    for _ in 0..200 {
-        if !st.pipeline.is_running() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
     // The `running` flag is cleared just before the thread returns; join it so that no database or
     // file write can overlap with the caller's next operation (config replace, shutdown, ...).
     let ps = Arc::clone(&st.pipeline);
+    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     let joined =
-        tokio::task::spawn_blocking(move || ps.wait_stopped(Duration::from_secs(10)))
+        tokio::task::spawn_blocking(move || ps.wait_stopped(remaining))
             .await
             .unwrap_or(false);
     if !joined {
-        tracing::warn!("流水线线程 10 秒内未退出，继续后续操作");
+        tracing::warn!("流水线线程在 {:?} 内未退出，继续后续操作", budget);
     }
 }
 
