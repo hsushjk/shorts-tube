@@ -1,4 +1,4 @@
-//! shorts-tube — a short-video streaming server for LAN and constrained environments.
+//! shorts-tube: a short-video streaming server for LAN and constrained environments.
 //!
 //! Startup sequence (no scanning; ready almost immediately):
 //!   1. Load config.toml
@@ -6,7 +6,7 @@
 //!   3. Start the HTTP server; missing thumbnails are generated in the background
 //!
 //! Scanning runs through the mandatory pipeline (`/api/admin/scan`) or, when enabled, during the
-//! configured idle window while nobody is online.
+//! configured idle window while no client is online.
 
 mod auth;
 mod config;
@@ -92,9 +92,9 @@ async fn main() -> Result<()> {
     let web_dir = exe_dir.join("web");
     let web_dir = if web_dir.exists() { web_dir } else { PathBuf::from("web") };
 
-    // Remove temp files left behind by a crash/SIGKILL: transcode outputs (.tmp-*.mp4 next to
-    // the source) and thumbnail temp files (tmp-*.jpg under data/thumbs). Scans skip dotfiles
-    // so these would otherwise accumulate forever.
+    // Remove temp files left behind by a crash or SIGKILL: transcode outputs (.tmp-*.mp4 next
+    // to the source) and thumbnail temp files (tmp-*.jpg under data/thumbs). Scans skip dotfiles,
+    // so these files would not be cleaned up by a later scan.
     {
         let libs_sweep = cfg.libraries.clone();
         let data_dir_sweep = data_dir.clone();
@@ -164,8 +164,8 @@ async fn main() -> Result<()> {
         )),
     });
 
-    // Idle auto-scan: inside the configured idle window, and only while nobody is online
-    // (signed-in users and anonymous visitors), run the same pipeline as the manual button.
+    // Idle auto-scan: runs the same pipeline as the manual trigger, inside the configured idle
+    // window and only while no client (signed-in or anonymous) is online.
     {
         let st_tick = Arc::clone(&state);
         tokio::spawn(async move {
@@ -178,7 +178,7 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Periodically drop stale presence entries (heartbeats themselves are O(1)).
+    // Periodically drops stale presence entries (heartbeat updates are O(1)).
     {
         let st_prune = Arc::clone(&state);
         tokio::spawn(async move {
@@ -210,11 +210,11 @@ async fn main() -> Result<()> {
     tracing::info!("shorts-tube 已启动 http://{addr}  (配置: {})", cfg_path.display());
 
     let app = routes::app(Arc::clone(&state));
-    // The graceful-shutdown future only resolves once every connection has finished. A client
+    // The graceful-shutdown future resolves only after every connection has finished. A client
     // streaming a long video can hold a connection open for hours, and supervisord sends SIGKILL
-    // after stopwaitsecs (10 s by default) — which would skip the pipeline stop and WAL
-    // checkpoint below. Bound the drain from the moment the signal arrives (not from startup),
-    // then continue with the cleanup regardless.
+    // after stopwaitsecs (10 s by default), which would skip the pipeline stop and WAL checkpoint
+    // below. Bound the drain from the moment the signal arrives (not from startup), then proceed
+    // with the cleanup regardless.
     let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
     let server = axum::serve(
         listener,

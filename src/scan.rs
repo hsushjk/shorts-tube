@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Upper bound for one ffprobe run; a stuck probe must not keep the pipeline "running" forever.
+/// Upper bound for one ffprobe run; a stuck probe must not keep the pipeline running indefinitely.
 const PROBE_TIMEOUT_SECS: u64 = 60;
 
 /// Scans every configured library and probes new/changed files.
@@ -103,8 +103,8 @@ fn scan_library(
     let mut added = 0u64;
     let mut updated = 0u64;
     let mut errors = 0u64;
-    // Directories/files we could not read. A partial view of the library must never be treated as
-    // "everything else was deleted".
+    // Directories/files that could not be read. A partial view of the library must not be treated
+    // as "everything else was deleted".
     let mut unreadable = 0u64;
     let mut seen: HashSet<String> = HashSet::new();
 
@@ -190,7 +190,7 @@ fn scan_library(
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
-            // Sub-second precision: rewrites inside the same second would otherwise look unchanged
+            // Sub-second precision: rewrites within the same second would otherwise look unchanged
             // and keep a stale probe result / poster.
             let mtime_ms = meta_fs
                 .modified()
@@ -220,8 +220,8 @@ fn scan_library(
                             }
                         }
                     } else if same_meta && subs_changed {
-                        // Upserting refreshes missing = 0, so a file that came back with new
-                        // sidecar tracks is no longer marked as gone.
+                        // Upserting sets missing = 0, so a file that returned with new sidecar
+                        // tracks is no longer marked as gone.
                         if let Err(e) = db.upsert_media(
                             &lib.id, &rel_s, &folder, &file_name, size, mtime, mtime_ms, has_ass,
                             &subs_json,
@@ -364,8 +364,8 @@ fn probe_library(st: &Arc<AppState>, lib: &Library, ps: &Arc<PipelineState>) -> 
                 None => false,
             };
             if !ok {
-                // Record the failure permanently (value = 1) so the row leaves the probe queue;
-                // otherwise every scan would retry the same broken file forever.
+                // Record the failure (value = 1) so the row leaves the probe queue; otherwise
+                // every scan would retry the same broken file.
                 let _ = db.set_probe_failed(id, true);
                 *failures.lock().unwrap() += 1;
                 logs.warn_k("log.probe.fail", vec![path.display().to_string()], format!("无法探测编码：{}", path.display()));
@@ -437,8 +437,8 @@ pub fn probe_file(path: &Path) -> Option<(String, String, i64, i64)> {
     Some((vcodec, acodec, width, height))
 }
 
-/// Runs a command with a hard timeout and captures stdout. stderr is discarded so a flooded error
-/// pipe can never block the child.
+/// Runs a command with a hard timeout and captures stdout. stderr is discarded so a full error
+/// pipe cannot block the child.
 fn run_capture(mut cmd: std::process::Command, timeout: Duration) -> Option<std::process::Output> {
     let mut child = cmd
         .stdin(std::process::Stdio::null())

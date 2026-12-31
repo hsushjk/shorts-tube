@@ -50,7 +50,7 @@ export function syncPlayState(card) {
 /* ---------------- Landscape layout / fullscreen ---------------- */
 /* Landscape videos in portrait orientation: lift by an eighth of their rendered height on top of
    the base 42% offset, and show a 全屏观看 button under the picture.
-   Landscape devices keep the original layout. */
+   Landscape devices keep the base layout. */
 export function portraitDevice() {
   return window.innerHeight >= window.innerWidth;
 }
@@ -72,7 +72,7 @@ export function updateLandscapeLayout(card) {
   const scale = Math.min(cw / vw, ch / vh);
   const h = vh * scale;
   const gap = Math.max(0, ch - h);
-  // Base object-position is 50% 42%; lift an extra eighth of the picture height (gentler than before).
+  // Base object-position is 50% 42%; lift an extra eighth of the picture height.
   const top = Math.max(0, gap * 0.42 - h / 8);
   vid.style.objectPosition = `50% ${Math.round(top)}px`;
   if (fsBtn) {

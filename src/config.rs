@@ -300,8 +300,8 @@ impl Config {
         Ok(write_atomic(path, &text)?)
     }
 
-    /// Reject obviously broken values before they reach disk. Returns a user-facing
-    /// message so the admin page can show it instead of a generic 500.
+    /// Rejects invalid values before they reach disk. Returns a user-facing message so the admin
+    /// page can show it instead of a generic 500.
     pub fn validate(&self) -> Result<(), String> {
         if self.server.data_dir.trim().is_empty() {
             return Err("数据目录不能为空".into());

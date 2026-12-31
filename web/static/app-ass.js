@@ -120,8 +120,8 @@ export function dmAnchorCss(an) {
 }
 
 export function dmSafeBottom(s, H) {
-  // The bottom info block (category chip + title) is a safe area: video may
-  // extend behind it, but danmaku must stay above it.
+  // The bottom info block (category chip + title) is a safe area: the video may extend behind
+  // it, but danmaku must stay above it.
   const now = performance.now ? performance.now() : Date.now();
   if (s.safeH === H && s.safeAt != null && now - s.safeAt < 600) return s.safeBottom || 0;
   s.safeH = H;
@@ -158,9 +158,9 @@ export function dmSpawn(s, e, t) {
   if (e.move) {
     let lane = Math.round((e.move.y1 * sy) / laneH);
     if (!isFinite(lane) || lane < 0) lane = 0;
-    // Rescale the source row proportionally into the rows that remain above the
-    // safe area, then take the nearest free row (alternating up/down) so crowded
-    // comments stack instead of overlapping.
+    // Rescale the source row proportionally into the rows that remain above the safe area, then
+    // take the nearest free row (alternating up/down) so crowded comments stack instead of
+    // overlapping.
     const fullLanes = Math.max(2, Math.round(H / laneH));
     if (lane > fullLanes - 1) lane = fullLanes - 1;
     lane = Math.round((lane * (maxLanes - 1)) / (fullLanes - 1));
@@ -179,10 +179,10 @@ export function dmSpawn(s, e, t) {
 
 export function dmTick() {
   // Schedule the next frame first: every early return below (hidden tab, no danmaku card) must
-  // not kill the loop, otherwise danmaku stops for good after the first empty frame.
+  // not stop the loop, or danmaku would cease after the first empty frame.
   requestAnimationFrame(dmTick);
-  // Skip entirely while the tab is hidden or no card has danmaku attached: the old loop burned
-  // 60fps of CPU in the background on every open tab.
+  // Skip entirely while the tab is hidden or no card has danmaku attached: the loop previously
+  // ran at 60 fps in the background on every open tab.
   if (document.visibilityState === "hidden" || dmCards.size === 0) return;
   for (const s of dmCards) {
     if (!s.card.isConnected) {
@@ -200,8 +200,8 @@ export function dmTick() {
     }
     if (!s.ev || !s.ev.events || !s.ev.events.length) continue;
     if (s.vid.paused) {
-      // Paused cards keep their .dm-el nodes forever otherwise: the infinite feed would leak a
-      // layer's worth of DOM for every video the user skimmed past.
+      // Otherwise paused cards retain their .dm-el nodes: the infinite feed would leak a layer's
+      // worth of DOM for every video scrolled past.
       if (s.items.length) {
         s.items.forEach((it) => it.el.remove());
         s.items = [];

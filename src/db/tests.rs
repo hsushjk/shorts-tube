@@ -18,7 +18,7 @@ use super::*;
             let name = format!("v{i}.mp4");
             let rel = if folder.is_empty() { name.clone() } else { format!("{folder}/{name}") };
             let id = db.upsert_media(lib, &rel, folder, &name, 100 + i, 1000 + i, 0, false, "").unwrap();
-            // Test fixtures bypass the pipeline: pretend probe + cover finished and publish them.
+            // Test fixtures bypass the pipeline: mark probe and cover as finished, then publish.
             db.set_probe(id, "h264", "aac", 720, 1280).unwrap();
             db.mark_published(id).unwrap();
         }

@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-/// A cover extraction should never take longer than this.
-/// Must stay below the 30s global request timeout (routes/mod.rs TimeoutLayer): an on-demand
-/// cover that runs longer would answer 408 to the client while ffmpeg keeps going. The gate
-/// semaphore queue time counts toward the same budget, so the ffmpeg budget is even smaller.
+/// Upper bound for one cover extraction. Must stay below the 30 s global request timeout
+/// (routes/mod.rs TimeoutLayer): an on-demand cover that runs longer would answer 408 to the client
+/// while ffmpeg keeps going. The gate semaphore queue time counts toward the same budget, so the
+/// ffmpeg budget is smaller still.
 const THUMB_TIMEOUT_SECS: u64 = 20;
 
 /// Failure marker file: `data/thumbs/<id>.jpg.failed`.

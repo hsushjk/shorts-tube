@@ -280,8 +280,8 @@ export function renderSide() {
     ? `<div class="side-foot">${customHtml}${adminHtml}<button class="btn-wide ghost" id="pwBtn">修改密码</button><button class="btn-wide danger" id="logoutBtn">退出登录</button></div>`
     : ((customHtml || adminHtml) ? `<div class="side-foot">${customHtml}${adminHtml}</div>` : "");
 
-  // A background refreshMe() can land while the user is typing in the login form; carry the
-  // typed values, focus and caret across the re-render instead of dropping them.
+  // A background refreshMe() can land while the user is typing in the login form; preserve the
+  // typed values, focus and caret across the re-render.
   const snap = snapshotSideInputs(box);
   box.innerHTML = brandHtml + inUser + prefsHtml + footHtml;
   restoreSideInputs(box, snap);
@@ -460,8 +460,8 @@ export function toggleSide(force) {
   state.sideOpen = open;
   $("app").classList.toggle("side-open", open);
   $("side").setAttribute("aria-hidden", open ? "false" : "true");
-  // aria-hidden alone leaves the inputs tabbable; inert also removes them from the
-  // tab order and from screen readers while the drawer is closed.
+  // aria-hidden alone leaves the inputs tabbable; inert also removes them from the tab order and
+  // from screen readers while the drawer is closed.
   $("side").inert = !open;
   if (open) {
     hooks.pauseAll?.();

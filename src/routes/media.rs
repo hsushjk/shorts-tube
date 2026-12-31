@@ -66,8 +66,8 @@ pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, 
     };
     let pos = req.position.min(86400.0);
     let dur = req.duration.clamp(0.0, 86400.0);
-    // Without a known duration we cannot tell whether the position is near the end, so we keep
-    // the request but do not persist a bookmark (a 0-minute "resume" would be wrong).
+    // Without a known duration the position cannot be classified as near the end, so accept the
+    // request but do not persist a bookmark (a 0-minute "resume" would be wrong).
     if dur <= 0.0 {
         return Json(json!({ "ok": true, "saved": false })).into_response();
     }
@@ -93,14 +93,15 @@ pub(super) async fn get_poster(State(st): State<Arc<AppState>>, h: HeaderMap, Ax
     };
     let thumb = st.thumb_path(id);
     if !thumb.exists() && !crate::thumbs::failed_marker(&thumb).exists() {
-        // Request for a video without a cover yet: extract a frame on demand so the user does not see a blank tile.
-        // If a previous extraction failed (a .failed marker exists), return 404 without running ffmpeg again.
-        // A background worker may already be extracting this cover; wait for it instead of starting another ffmpeg.
+        // No cover yet: extract a frame on demand so the client does not see a blank tile.
+        // A `.failed` marker means an earlier extraction failed: return 404 without running ffmpeg
+        // again. If a background worker is already extracting this cover, wait for it instead of
+        // starting another ffmpeg.
         let width = st.config().media.thumb_width;
         let (p, t) = (src_path.clone(), thumb.clone());
         if crate::thumbs::claim_thumb(&st, id) {
-            // Bounded by `media.thumb_workers`: without this a first feed load after a scan would
-            // start one ffmpeg per visible tile and thrash the media disk.
+            // Bounded by `media.thumb_workers`: otherwise a first feed load after a scan would start
+            // one ffmpeg per visible tile and overload the media disk.
             let _permit = st.thumb_gate.clone().acquire_owned().await.ok();
             let ok = tokio::task::spawn_blocking(move || crate::thumbs::make_thumb(&p, &t, width))
                 .await
@@ -263,7 +264,8 @@ pub(super) async fn get_sub(
         .into_response()
 }
 
-/// Subtitle files are read into memory, so cap their size (a multi-GB .ass would OOM the server).
+/// Subtitle files are read into memory, so their size is capped (a multi-GB .ass would exhaust
+/// server memory).
 const MAX_SUBTITLE_BYTES: u64 = 8 * 1024 * 1024;
 
 async fn read_subtitle(path: &StdPath) -> std::io::Result<Vec<u8>> {
@@ -283,7 +285,7 @@ pub(super) async fn serve_file_range(path: &StdPath, h: &HeaderMap) -> Response 
     };
     let size = meta.len();
     // Strong validator built from size + mtime: lets browsers keep the file cached and revalidate
-    // seeks with a cheap 304 instead of re-downloading megabytes over the LAN.
+    // seeks with a 304 instead of re-downloading over the LAN.
     let etag = etag_for(&meta);
     if let Some(raw) = h.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) {
         if raw.split(',').any(|t| {

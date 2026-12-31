@@ -121,7 +121,7 @@ impl Db {
             // to the whole-second `mtime` so they are not all treated as changed at once).
             ("mtime_ms", "INTEGER NOT NULL DEFAULT 0"),
             // Set when ffprobe fails outright (unreadable/corrupt file): keeps the row out of the
-            // probe queue so a broken file cannot be re-probed on every scan forever.
+            // probe queue so a broken file is not re-probed on every scan.
             ("probe_failed", "INTEGER NOT NULL DEFAULT 0"),
         ] {
             if !cols.iter().any(|c| c == name) {

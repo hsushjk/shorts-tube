@@ -50,9 +50,9 @@ pub(super) fn online_count(st: &AppState) -> usize {
 }
 
 /// Presence heartbeat from every open page, signed in or anonymous. The browser sends a stable
-/// random `sid` (Kokona-Radio style) so visitors behind the same IP still count separately; the
-/// client address is used as a fallback when no sid is present. Returns the online count and, when
-/// the automatic pipeline is running, a message for the "automation in progress" notice.
+/// random `sid` so visitors behind the same IP count separately; the client address is used as a
+/// fallback when no sid is present. Returns the online count and, while the pipeline is running,
+/// the "automation in progress" notice flag.
 pub(super) async fn api_presence(
     State(st): State<Arc<AppState>>,
     h: HeaderMap,
@@ -68,8 +68,7 @@ pub(super) async fn api_presence(
 /// Public pipeline status used by the client to show the "automation in progress" notice.
 /// The response is anonymous-safe: phase and counters only. `message` (and its key/args) can
 /// contain restricted library names and file paths, so they are only returned to signed-in
-/// users; anonymous callers also see this endpoint during maintenance, where those details
-/// must not leak.
+/// users; anonymous callers also reach this endpoint during maintenance.
 pub(super) async fn api_pipeline(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     let p = st.pipeline.snapshot();
     let signed_in = current_user(&st, &h).await.is_some();
@@ -94,8 +93,8 @@ pub(super) async fn api_pipeline(State(st): State<Arc<AppState>>, h: HeaderMap) 
     .into_response()
 }
 
-/// Everything /api/me needs, fetched with ONE blocking hop instead of ~10 serial acquires from
-/// the async worker. Library visibility is resolved by the caller from config; this closure only
+/// Everything /api/me needs, fetched in one blocking hop instead of ~10 serial acquires from the
+/// async worker. Library visibility is resolved by the caller from config; this closure only
 /// aggregates the DB facts.
 pub(super) async fn api_me(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     let user = current_user(&st, &h).await;
@@ -200,10 +199,10 @@ pub(super) async fn api_me(State(st): State<Arc<AppState>>, h: HeaderMap) -> Res
             })
             .collect::<Vec<_>>()
     };
-    // The payload (a link URL, Markdown text, or a browser script) is only sent to users who
-    // may actually run the button: an admin_only button must not leak its script to anonymous
-    // visitors or regular members through /api/me. Visibility is enforced client-side with the
-    // same rule; hiding the payload here is the server-side part of it.
+    // The payload (a link URL, Markdown text, or a browser script) is only sent to users who may
+    // run the button: an admin_only button must not leak its script to anonymous visitors
+    // or regular members through /api/me. Visibility is enforced client-side with the same rule;
+    // withholding the payload here is the server-side counterpart.
     let custom_btn_admin = get("custom_btn_admin_only") == "1";
     let custom_btn_visible = get("custom_btn_enabled") == "1" && (!custom_btn_admin || admin);
     let custom_button = if custom_btn_visible {

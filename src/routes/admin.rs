@@ -340,8 +340,8 @@ pub(super) async fn api_admin_library_update(
     }
     let allowed: Vec<String> = req.allowed_users.iter().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
     let mut cfg = (*st.config()).clone();
-    // Validate first: a bogus request must not kill a running scan. Only a request that will
-    // actually modify the library stops the pipeline.
+    // Validate first: an invalid request must not stop a running scan. Only a request that
+    // modifies the library stops the pipeline.
     if !cfg.libraries.iter().any(|l| l.id == id) {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
     }
@@ -391,7 +391,7 @@ pub(super) async fn api_admin_library_delete(
     AxPath(id): AxPath<String>,
 ) -> Response {
     let mut cfg = (*st.config()).clone();
-    // Validate first: a bogus id must not kill a running scan.
+    // Validate first: an unknown id must not stop a running scan.
     let Some(root) = cfg.libraries.iter().find(|l| l.id == id).map(|l| l.path.clone()) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
     };
@@ -415,7 +415,7 @@ pub(super) async fn api_admin_library_delete(
         }
     };
     // Remove covers, failure markers and transcoded copies for this library so no orphaned files
-    // are left behind (the previous code looked in a `data/transcode/` directory that is not used).
+    // remain. Transcoded copies sit next to their source, not under `data/transcode/`.
     let data_dir = st.data_dir.clone();
     tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &root, &rows)).await.ok();
     admin_activity_k(&st, admin.username.as_str(), "act.lib.delete", vec![id.clone()], format!("删除媒体库「{}」", id)).await;
@@ -702,10 +702,10 @@ pub(super) async fn api_admin_logging_put(
 
 pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, AdminUser(admin): AdminUser) -> Response {
     admin_activity_k(&st, admin.username.as_str(), "act.server.restart", Vec::new(), "重启服务").await;
-    // Stop the pipeline first, exactly like the graceful-shutdown path: the running ffmpeg
-    // must not survive into the replacement process and race a fresh scan into writing a
-    // duplicate .transcoded-<id>.mp4. The WAL is flushed by the new process at startup if the
-    // exec happens while a stream is still open; checkpointing here would risk a long stall.
+    // Stop the pipeline first, as in the graceful-shutdown path: a running ffmpeg must not survive
+    // into the replacement process and race a fresh scan into writing a duplicate
+    // .transcoded-<id>.mp4. The new process flushes the WAL at startup; checkpointing here while a
+    // stream is still open could stall for a long time.
     super::stop_pipeline_for_shutdown(&st).await;
     let exe = std::env::current_exe();
     let cfg = std::fs::canonicalize(&st.cfg_path).unwrap_or_else(|_| st.cfg_path.clone());
@@ -841,7 +841,7 @@ pub(super) async fn api_admin_custom_button_put(
     }).await {
         return internal_error(e);
     }
-    // Admin-only handler: the caller just set these values, echo them without another read.
+    // Admin-only handler: the caller just set these values, so echo them without another read.
     Json(json!({ "ok": true, "custom_button": {
         "enabled": req.enabled,
         "label": label,
@@ -1052,9 +1052,8 @@ pub(super) async fn api_admin_log_limit(
     Json(json!({ "ok": true, "limit": req.limit, "log_limit": st.logs.lines.limit(), "activity_limit": st.activity.lines.limit() })).into_response()
 }
 
-/// Same as [`admin_activity`], but carries an i18n key so the client can render it in English.
-/// Records an admin activity entry for the middleware-verified administrator. No database
-/// access: the username comes from the `AdminUser` extractor at the call site.
+/// Records an admin activity entry with an i18n key so the client can render it in English. No
+/// database access: the username comes from the `AdminUser` extractor at the call site.
 pub(super) async fn admin_activity_k(st: &AppState, who: &str, key: &str, args: Vec<String>, msg: impl Into<String>) {
     st.activity.info_k(who, key, args, msg);
 }

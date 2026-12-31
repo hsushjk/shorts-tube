@@ -171,9 +171,9 @@ export function applyLanguage() {
   ensureObserver();
   walkAll(document.body, translateAny);
   // The DOM walker can only restore text nodes it has seen in their original language. Text
-  // rendered by JavaScript while another language was active (server log lines, status rows)
-  // has no Chinese original to restore, so views that own such data re-render themselves on
-  // this event instead of relying on the walker.
+  // rendered by JavaScript while another language was active (server log lines, status rows) has
+  // no Chinese original to restore, so views that own such data re-render themselves on this
+  // event instead of relying on the walker.
   window.dispatchEvent(new CustomEvent("st:lang", { detail: { lang } }));
 }
 

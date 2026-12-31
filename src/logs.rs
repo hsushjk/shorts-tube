@@ -234,7 +234,7 @@ pub struct FileLog {
 
 impl FileLog {
     /// Starts the writer thread. Never fails: if the directory cannot be created the writer
-    /// simply retries per line and drops records it cannot write.
+    /// retries per line and drops records it cannot write.
     pub fn start(base_dir: PathBuf, opts: FileLogOptions) -> Arc<Self> {
         let (tx, rx) = sync_channel::<FileCmd>(LOG_QUEUE);
         let enabled = opts.enabled;
@@ -362,8 +362,8 @@ impl Drop for FileLog {
     fn drop(&mut self) {
         // Dropping `tx` ends the writer loop; wait so queued lines reach the file.
         if let Some(h) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            // tx is still alive inside self, so the loop would wait forever; mark a sentinel by
-            // replacing tx with a fresh channel whose receiver is dropped immediately.
+            // `tx` is still alive inside self, so the loop would not end; replace it with a fresh
+            // channel whose receiver is dropped immediately.
             let (dead_tx, dead_rx) = sync_channel::<FileCmd>(1);
             drop(dead_rx);
             self.tx = dead_tx;
@@ -375,8 +375,9 @@ impl Drop for FileLog {
 /// Reads the newest `limit` parseable JSON lines from `<base>/<dir>/<kind>.log` (oldest first).
 /// Used at startup so a restart with logging enabled shows recent history again.
 pub fn load_recent<T: DeserializeOwned>(base: &Path, dir: &Path, kind: &str, limit: usize) -> Vec<T> {
-    // Read current file plus rotated backups oldest-first so the newest `limit` records survive
-    // a restart after rotation; reading only `<kind>.log` would hide older history on disk.
+    // Read the current file plus rotated backups oldest-first so the newest `limit` records
+    // survive a restart after rotation; reading only `<kind>.log` would omit older history on
+    // disk.
     let folder = base.join(dir);
     let mut paths: Vec<PathBuf> = Vec::new();
     for i in (1..=50).rev() {
@@ -409,8 +410,8 @@ pub struct PipelineLogSummary {
     pub warn: usize,
     pub error: usize,
     /// Newest warnings/last errors kept per run. Bounded in memory: when the list is full the
-    /// oldest entry is dropped and counted in `warnings_dropped`/`errors_dropped` (never a
-    /// silently truncated list pretending to be complete).
+    /// oldest entry is dropped and counted in `warnings_dropped`/`errors_dropped`, so the list is
+    /// never silently truncated while appearing complete.
     pub warnings: Vec<Msg>,
     pub errors: Vec<Msg>,
     pub warnings_dropped: usize,

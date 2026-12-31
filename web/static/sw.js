@@ -1,6 +1,6 @@
 /* shorts-tube service worker
    App shell and static assets use network-first with offline fallback: on a LAN the network is
-   always faster than cache, so new releases take effect on reload instead of sticking to old files.
+   faster than the cache, so new releases take effect on reload instead of sticking to old files.
    Offline, cached assets still render the shell (video requires the server anyway).
    Video streams, danmaku, APIs, and posters are never cached. */
 

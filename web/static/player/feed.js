@@ -70,7 +70,7 @@ export function appendVideos(videos) {
 
 export function setActive(index) {
   const cards = $("feedInner").children;
-  // Check the card BEFORE writing activeIndex: during a feed reset the scroll handler can fire
+  // Check the card before writing activeIndex: during a feed reset the scroll handler can fire
   // while the DOM is empty, and claiming an index without a card left the first video black.
   const card = cards[index];
   if (!card) return;

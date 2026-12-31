@@ -15,8 +15,8 @@ export * from "./admin/sections.js";
 export * from "./admin/save.js";
 
 // Re-render from the cached admin payload on a language switch: labels and server messages are
-// built with t()/tpl() at render time, so only a re-render can put them back into Chinese.
-// Unsaved edits survive because the render functions read admPending / adminNewLibs.
+// built with t()/tpl() at render time, so only a re-render restores the new language. Unsaved
+// edits survive because the render functions read admPending / adminNewLibs.
 window.addEventListener("st:lang", () => {
   if (state.view === "admin" && state.adminData) renderAdminBody(state.adminData);
 });

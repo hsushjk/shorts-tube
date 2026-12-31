@@ -20,8 +20,8 @@ export function applyTracks(card, vid, v) {
   }
   if (sel === "") {
     // Auto: every ASS track is danmaku and may be layered (one ASS per language / one per effect
-    // layer), so keep attaching all of them exactly like before. Only when the video has no ASS
-    // at all do we fall back to a native SRT/VTT sidecar, richest first.
+    // layer), so all of them are attached. Only when the video has no ASS at all does it fall back
+    // to a native SRT/VTT sidecar, richest first.
     const assTracks = subs.map((t, i) => ({ t, i })).filter(({ t }) => t.kind === "ass");
     if (assTracks.length) {
       if (on) assTracks.forEach(({ i }) => attachDanmaku(card, vid, v.id, i));

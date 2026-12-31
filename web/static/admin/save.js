@@ -16,8 +16,8 @@ export async function saveAllAdminSettings() {
   const pending = getAdmPending();
 
   const read = (key, fallback) => admGet(key, fallback);
-  // Keys that reached the server: they leave pending so a retry cannot apply them twice
-  // (a duplicated library POST used to return 400 and block every later save).
+  // Keys that reached the server leave pending so a retry cannot apply them twice (a duplicated
+  // library POST would return 400 and block every later save).
   const applied = [];
   const clearPending = (...keys) => { for (const k of keys) delete pending[k]; };
   const host = String(read("host", stats.host || "0.0.0.0")).trim();
@@ -189,8 +189,8 @@ export async function saveAllAdminSettings() {
     await renderAdmin();
     toast(restartRequired ? "已保存，重启服务后生效" : "已保存");
   } catch (e) {
-    // Everything that succeeded has left pending; re-render so the form shows exactly
-    // what is still unsaved, and say which part was already applied.
+    // Everything that succeeded has left pending; re-render so the form shows exactly what is
+    // still unsaved and reports which part was already applied.
     try { await renderAdmin(); } catch { /* keep the current view */ }
     const reason = e && e.message ? e.message : "保存失败";
     toast(applied.length ? `已保存：${applied.join("、")}；其余未保存（${reason}）` : reason);

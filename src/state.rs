@@ -29,7 +29,7 @@ pub struct AppState {
     /// Thumbnails being extracted on demand: media ids (prevents duplicate ffmpeg work).
     pub thumb_inflight: Mutex<HashSet<i64>>,
     /// Global cap on concurrent on-demand cover extraction: a feed page can otherwise start one
-    /// ffmpeg per tile (24+) at once, which hammers a spinning disk.
+    /// ffmpeg per tile (24+) at once, which overloads a spinning disk.
     pub thumb_gate: Arc<tokio::sync::Semaphore>,
 }
 
@@ -40,7 +40,8 @@ impl AppState {
     ///
     /// `Db::acquire()` waits on a condition variable, so calling it directly from a handler stalls
     /// an async worker whenever the pool is exhausted. Every query that can touch many rows or
-    /// take a write lock must go through this helper; only trivial single-row reads may stay inline.
+    /// take a write lock must go through this helper; only trivial single-row reads may stay
+    /// inline.
     pub async fn db_blocking<T, F>(&self, f: F) -> anyhow::Result<T>
     where
         F: FnOnce(&Db) -> anyhow::Result<T> + Send + 'static,

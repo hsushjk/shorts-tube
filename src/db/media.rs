@@ -285,9 +285,9 @@ impl Db {
 
     /// Rewrites a row after a successful transcode (the file is now a playable H.264/AAC MP4).
     /// The row stays hidden (pending) until the cover stage publishes it.
-    /// Subtitle/danmaku tracks are left untouched: the sidecars still sit next to the video (and
-    /// `subs::collect_subs` matches them across the `.transcoded` suffix), so clearing them here
-    /// would make danmaku vanish for every converted video.
+    /// Subtitle/danmaku tracks are left untouched: the sidecars remain next to the video and
+    /// `subs::collect_subs` matches them across the `.transcoded` suffix, so clearing them here
+    /// would lose danmaku for every converted video.
     #[allow(clippy::too_many_arguments)]
     pub fn finish_transcode(
         &self,
@@ -620,8 +620,8 @@ fn search_page_fts(
     limit: usize,
     offset: usize,
 ) -> Result<(Vec<VideoRow>, i64)> {
-    // Trigram tokenizer needs at least 3 characters; short needles use LIKE (bounded by the tiny
-    // FTS index only when we can, otherwise the media table).
+    // The trigram tokenizer needs at least 3 characters; short needles use LIKE (against the FTS
+    // index when available, otherwise the media table).
     if needle.chars().count() < 3 {
         return search_page_like(c, library_ids, name_hit_libs, needle, limit, offset);
     }

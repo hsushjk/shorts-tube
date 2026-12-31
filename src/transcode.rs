@@ -2,8 +2,8 @@
 //!
 //! Conversion runs as a task in the administrator task queue (immediate or inside an idle time
 //! window). A scan routes files into the ready index or the waiting queue; each queued entry is
-//! converted and then becomes playable (either by replacing the source or by writing a
-//! `*.transcoded.mp4` copy next to it, keeping the original out of the catalogue).
+//! converted and then becomes playable, either by replacing the source or by writing a
+//! `*.transcoded.mp4` copy next to it and keeping the original out of the catalogue.
 
 use crate::db::VideoRow;
 use crate::state::AppState;
@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-/// Hard limit for one ffmpeg conversion. A stuck decoder must not keep the pipeline "running"
-/// forever (which would block every later scan).
+/// Hard limit for one ffmpeg conversion. A stuck decoder must not keep the pipeline running
+/// indefinitely, which would block every later scan.
 const MAX_TRANSCODE_SECS: u64 = 4 * 60 * 60;
 
 /// Containers that `<video>` can play directly.
@@ -142,8 +142,8 @@ pub fn convert_row(
     } else {
         let mut cand = transcoded_sibling(&src);
         if cand.exists() {
-            // Another video with the same stem (or a previous run) owns that name: never overwrite
-            // it, fall back to an id-unique sibling instead.
+            // Another video with the same stem (or a previous run) owns that name: do not overwrite
+            // it; fall back to an id-unique sibling instead.
             let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             cand = src.with_file_name(format!("{stem}.transcoded-{}.mp4", row.id));
         }
@@ -191,7 +191,7 @@ pub fn convert_row(
 
     if overwrite {
         // Keep the original untouched until the index row is committed: a database failure or a
-        // crash in between must never destroy the only copy of a video.
+        // crash in between must not destroy the only copy of a video.
         let backup = backup_path(&src, row.id);
         std::fs::rename(&src, &backup)?;
         let committed = (|| -> anyhow::Result<()> {
@@ -218,8 +218,8 @@ pub fn convert_row(
                 if direct {
                     let _ = std::fs::remove_file(&src);
                 }
-                // Restore the original; if even the rename fails the source survives only as the
-                // .bak-*.orig copy, so make that loud instead of silently losing the file.
+                // Restore the original; if the rename also fails the source survives only as the
+                // .bak-*.orig copy, so log an error instead of losing the file silently.
                 if std::fs::rename(&backup, &src).is_err() && backup.exists() {
                     tracing::error!("回滚失败：原片仅剩备份 {}（转码错误: {e}）", backup.display());
                 }
@@ -308,8 +308,8 @@ fn run_ffmpeg(cancel: &AtomicBool, src: &Path, out: &Path, vf: &str) -> bool {
     ]);
     cmd.arg(out);
     cmd.stdout(std::process::Stdio::null());
-    // stderr must not be a pipe that nobody drains: a chatty ffmpeg would block on a full pipe and
-    // the parent would wait forever.
+    // stderr must not be a pipe nobody drains: a chatty ffmpeg would block on a full pipe and the
+    // parent would wait indefinitely.
     cmd.stderr(std::process::Stdio::null());
     cmd.stdin(std::process::Stdio::null());
     let mut child = match cmd.spawn() {

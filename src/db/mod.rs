@@ -29,10 +29,9 @@ pub struct Db {
 
 /// A small pool of SQLite connections.
 ///
-/// SQLite in WAL mode allows many concurrent readers alongside a single writer. Sharing one
-/// `Mutex<Connection>` serialised the entire application (feeds, posters, presence, the scan
-/// pipeline) behind one lock. The pool keeps the single-writer guarantee — write transactions
-/// still serialise through `busy_timeout` — while letting reads run in parallel.
+/// SQLite in WAL mode allows many concurrent readers alongside a single writer. The pool keeps
+/// the single-writer guarantee (write transactions still serialize through `busy_timeout`) while
+/// letting reads run in parallel instead of sharing one `Mutex<Connection>`.
 struct Pool {
     path: std::path::PathBuf,
     max: usize,
@@ -193,8 +192,7 @@ impl Db {
             };
             if can_open {
                 // Opening can fail (fd exhaustion, disk I/O errors). Roll the counter back and
-                // fall through to waiting for an existing connection instead of panicking the
-                // request task: a degraded pool must degrade, not crash handlers.
+                // wait for an existing connection instead of panicking the request task.
                 match open_conn(&self.pool.path) {
                     Ok(conn) => {
                         drop(idle);

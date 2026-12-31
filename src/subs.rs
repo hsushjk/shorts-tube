@@ -11,8 +11,8 @@ pub struct SubTrack {
     pub label: String,
     /// File name relative to the video's directory.
     pub file: String,
-    /// Sidecar file size in bytes. Used to pick the richest track when several exist
-    /// (and so the default subtitle); 0 for rows written before this field existed.
+    /// Sidecar file size in bytes. Used to pick the richest track when several exist (and so the
+    /// default subtitle); 0 for rows written before this field existed.
     #[serde(default)]
     pub size: u64,
 }
@@ -36,7 +36,7 @@ pub fn is_sidecar_file_name(name: &str) -> bool {
 
 /// Pre-lowered sidecar index for one directory: built in a single pass over the sidecar names,
 /// so matching each video is a couple of O(1) hash lookups instead of scanning every sidecar
-/// (a directory can hold tens of thousands of .ass danmaku files).
+/// (a directory can hold tens of thousands of .ass files).
 #[derive(Default)]
 pub struct SidecarIndex {
     /// Lowercased video stem -> candidate tracks (label "" = exact match, otherwise a language tag).

@@ -222,7 +222,8 @@ export function wireCard(card, vid, v) {
     }, 300);
   });
   // A vertical swipe is a feed gesture: once the pointer travels, the release must not toggle
-  // playback. Browsers also send pointercancel for pan-y scrolling, which used to count as a tap.
+  // playback. Browsers also send pointercancel for pan-y scrolling, which must not count as a
+  // tap.
   card.addEventListener("pointermove", (e) => {
     if (Math.hypot(e.clientX - downX, e.clientY - downY) > 10) moved = true;
   }, { passive: true });
@@ -336,8 +337,8 @@ export function attachSource(card) {
   if (!vid.dataset.loaded) {
     vid.dataset.loaded = "1";
     setStatus(card, "加载中…");
-    // A 404 / unsupported codec / dropped connection used to leave a black card forever because
-    // dataset.loaded stayed set and nothing ever retried. Reset the flag and offer a retry.
+    // A 404, unsupported codec, or dropped connection would leave a black card because
+    // dataset.loaded stayed set and nothing retried. Reset the flag and offer a retry.
     vid.addEventListener("error", () => {
       vid.dataset.loaded = "";
       setStatus(card, "视频加载失败");

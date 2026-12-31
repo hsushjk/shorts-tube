@@ -76,7 +76,7 @@ export async function doSearch(page = 1) {
     return;
   }
   // Page 1 starts a fresh cursor chain; later pages reuse the cursor returned for that page so
-  // deep pages never fall back to a large OFFSET scan on the server.
+  // deep pages do not fall back to a large OFFSET scan on the server.
   if (page <= 1) {
     pushSearchHist(q);
     state.search.cursors = [null];
@@ -310,19 +310,19 @@ export async function playSingle(v) {
   state.feedCursor = null;
   state.loading = false;
   state.feedStale = false; // the feed is built below; switchView must not reset it a second time
-  state.feedToken++; // Discard the in-flight request
+  state.feedToken++; // Discards the in-flight request
   $("feedInner").innerHTML = "";
   if (pauseRO) pauseRO.disconnect();
   dmCards.clear();
   switchView("feed");
-  // Reset the scroll only AFTER the feed view is visible. While it is display:none this is a
-  // no-op, and the old offset would survive: the playlist starts at the clicked video, but the
-  // viewport stays on whatever card was at that offset before — you end up watching another clip.
+  // Reset the scroll only after the feed view is visible. While it is display:none this is a
+  // no-op, and the previous offset would persist: the playlist starts at the clicked video, but
+  // the viewport stays on the card that was at that offset before, showing a different clip.
   $("feedScroll").scrollTop = 0;
   state.videos.forEach((x, i) => $("feedInner").appendChild(buildCard(x, i)));
   setActive(0);
   $("feedScroll").scrollTop = 0;
-  loadFeed(false).catch(() => {}); // Fetch the first page in the background (appendVideos deduplicates by id)
+  loadFeed(false).catch(() => {}); // Fetches the first page in the background (appendVideos deduplicates by id)
 }
 
 /* ---------------- View switching ---------------- */

@@ -1,9 +1,8 @@
 //! In-memory per-key sliding-window rate limiter.
 //!
 //! Each key remembers the window it was created with, so lazy cleanup never evicts or expires
-//! entries belonging to a different (longer) window. Sharing one map between the global API
-//! limiter (60 s) and login/registration limits (60 s / 300 s) used to let the shorter window
-//! purge the longer one.
+//! entries belonging to a different (longer) window. A shared map would let the shorter window
+//! (global API, 60 s) purge entries of a longer window (registration, 300 s).
 
 use std::collections::HashMap;
 use std::sync::Mutex;

@@ -1,9 +1,9 @@
 //! Mandatory pre-processing pipeline: scan -> probe -> transcode (if needed) -> cover -> publish.
 //!
-//! Entries are inserted hidden (pending) and only become visible in the catalogue after the
-//! whole pipeline finishes. The pipeline runs either manually (the single "扫描媒体库" button on
-//! the admin page) or automatically inside the configured idle window while nobody (signed-in
-//! users and anonymous visitors) is using the service.
+//! Entries are inserted hidden (pending) and become visible in the catalogue only after the whole
+//! pipeline finishes. The pipeline runs either manually (the single "扫描媒体库" button on the
+//! admin page) or automatically inside the configured idle window while no client (signed-in or
+//! anonymous) is using the service.
 
 use crate::db::STATUS_READY;
 use crate::state::AppState;
@@ -58,8 +58,9 @@ pub struct PipelineState {
     running: AtomicBool,
     cancel: Arc<AtomicBool>,
     next_run: AtomicU64,
-    /// Handle of the current run thread. `running` is cleared slightly before the thread returns,
-    /// so callers that are about to touch the database must join it instead of polling the flag.
+    /// Handle of the current run thread. `running` is cleared shortly before the thread returns,
+    /// so callers that are about to touch the database must join the thread instead of polling the
+    /// flag.
     join: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -85,8 +86,8 @@ impl PipelineState {
         rx.recv_timeout(timeout).is_ok()
     }
 
-    /// Poisoning must never cascade into a permanent "running" lock-up: a panic in one worker
-    /// leaves the counters intact and the next run overwrites them anyway.
+    /// Recovers from poisoning: a panic in one worker must not leave the pipeline permanently
+    /// marked as running. The counters stay intact; the next run overwrites them.
     fn lock_progress(&self) -> std::sync::MutexGuard<'_, PipelineProgress> {
         self.progress.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -363,7 +364,8 @@ fn cover_stage(st: &Arc<AppState>, ps: &Arc<PipelineState>) {
             let dst = st.thumb_path(row.id);
             let ok = crate::thumbs::make_thumb(&src, &dst, width);
             if ok {
-                // Cover + publish is a single UPDATE: a half-done state would hide the video forever.
+                // Cover and publish are a single UPDATE; a partial state would leave the row hidden
+                // indefinitely.
                 match st.db.mark_published(row.id) {
                     Ok(()) => {
                         let n = done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -419,11 +421,10 @@ pub fn auto_tick(st: &Arc<AppState>, last_auto: &mut i64) {
     }
 }
 
-/// While the pipeline runs (manual or automatic), returns a short message so open pages can show
-/// the "automation in progress" notice; `None` when idle.
-/// Presence notice for anonymous visitors: whether a scan is running, without any message
-/// detail (library names and file paths must not leak to callers who signed out or never
-/// signed in). Signed-in users get the detail through /api/pipeline.
+/// While the pipeline runs (manual or automatic), returns whether a scan is in progress so open
+/// pages can show the "automation in progress" notice. Anonymous callers receive no message
+/// detail (library names and file paths must not leak to signed-out or never-signed-in callers);
+/// signed-in users get the detail through /api/pipeline.
 pub fn busy_message(st: &AppState) -> Option<bool> {
     let p = st.pipeline.snapshot();
     if !p.running {

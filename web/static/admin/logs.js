@@ -55,8 +55,8 @@ export function renderLogList(boxId, logs, filter, onFilter) {
   const box = $(boxId);
   if (!box) return;
   const lvFilter = filter || "";
-  // The 1.5s poll rebuilds this list even when nothing changed, which killed text
-  // selection and scrolled the user to the top. Skip identical content and keep scroll.
+  // The 1.5 s poll rebuilds this list even when nothing changed, which clears text selection and
+  // scrolls to the top. Skip identical content and preserve scroll.
   const first = logs[logs.length - 1];
   const last = logs[0];
   const key = `${lvFilter}|${logs.length}|${first ? first.ts + first.msg : ""}|${last ? last.ts + last.msg : ""}`;
@@ -101,7 +101,7 @@ export function renderTaskSummary(p, sum) {
   }
   const lines = [`<div class="log-sum-line">${escapeHtml(parts.join(" · "))}</div>`];
   // Show the true total and, when the in-memory list overflowed, how many oldest entries were
-  // dropped — never silently present a truncated list as if it were the whole story.
+  // dropped, so a truncated list is never presented as complete.
   const dropped = (n) => (n ? `，较早 ${n} 条已滚动淘汰` : "");
   if (sum.warn || (sum.warnings && sum.warnings.length)) {
     lines.push(`<div class="log-sum-warn">warning（${sum.warn}${dropped(sum.warnings_dropped)}）：` +

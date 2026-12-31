@@ -23,7 +23,7 @@ pub(super) async fn api_libraries(State(st): State<Arc<AppState>>, h: HeaderMap)
 }
 
 /// Upper bound for OFFSET paging. Beyond this the feed cursor must be used, so a deep page
-/// cannot scan tens of thousands of rows (measured 1.35 s at offset=90000).
+/// cannot scan tens of thousands of rows (1.35 s at offset=90000 on the reference dataset).
 const MAX_OFFSET: usize = 5000;
 
 #[derive(Deserialize)]

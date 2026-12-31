@@ -1,9 +1,9 @@
 //! Online presence: tracks signed-in users and anonymous visitors so the idle auto-scan only runs
-//! when nobody is using the service.
+//! when no client is using the service.
 //!
-//! Keying follows Kokona-Radio: a browser gets a random `sid` (stored in localStorage) and sends
-//! it with its heartbeat; the server also accepts the real client IP as a fallback. An entry is
-//! online while it sent a heartbeat within `TTL_SECS`.
+//! Each browser generates a random `sid` (stored in localStorage) and sends it with its heartbeat;
+//! the server falls back to the client IP when no sid is present. An entry is online while its
+//! last heartbeat is within `TTL_SECS`.
 
 use crate::state::AppState;
 use serde::Deserialize;
@@ -38,7 +38,7 @@ pub fn presence_key(sid: Option<&str>, ip: &str) -> String {
 /// Records a heartbeat for the current visitor and returns the current online count.
 ///
 /// O(1) in the common case: insert/overwrite under a single lock and count in the same pass.
-/// Expired-entry pruning is a separate periodic task (`prune`), so heartbeats no longer scan the
+/// Expired-entry pruning is a separate periodic task (`prune`), so heartbeats do not scan the
 /// whole map on every request.
 pub fn touch(st: &AppState, sid: Option<&str>, ip: &str) -> usize {
     let now = chrono::Utc::now().timestamp();

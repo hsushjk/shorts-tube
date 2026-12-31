@@ -120,13 +120,13 @@ fn client_ip(st: &AppState, h: &HeaderMap, addr: SocketAddr) -> String {
 /// Public wrapper used by main() during graceful shutdown.
 ///
 /// The total budget is kept short: the HTTP drain grace and this call must together stay below
-/// supervisord's `stopwaitsecs` (10 s by default), otherwise the process is SIGKILLed before the
-/// WAL checkpoint runs.
+/// supervisord's `stopwaitsecs` (10 s by default), or the process is SIGKILLed before the WAL
+/// checkpoint runs.
 pub async fn stop_pipeline_for_shutdown(st: &Arc<AppState>) {
     stop_pipeline_within(st, Duration::from_secs(4)).await;
 }
 
-/// Cancels the running pipeline (if any) and waits briefly until it stops.
+/// Cancels the running pipeline (if any) and waits until it stops (bounded).
 /// Saving settings or changing libraries never starts a scan by itself; the administrator
 /// triggers scans manually with the "扫描媒体库" button (or the idle auto scan runs when enabled).
 async fn stop_pipeline(st: &Arc<AppState>) {
@@ -137,8 +137,8 @@ async fn stop_pipeline(st: &Arc<AppState>) {
 async fn stop_pipeline_within(st: &Arc<AppState>, budget: Duration) {
     let deadline = tokio::time::Instant::now() + budget;
     st.pipeline.cancel_flag().store(true, std::sync::atomic::Ordering::SeqCst);
-    // The `running` flag is cleared just before the thread returns; join it so that no database or
-    // file write can overlap with the caller's next operation (config replace, shutdown, ...).
+    // The `running` flag is cleared shortly before the thread returns; join it so that no database
+    // or file write can overlap with the caller's next operation (config replace, shutdown, ...).
     let ps = Arc::clone(&st.pipeline);
     let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
     let joined =
@@ -318,8 +318,8 @@ async fn access_log_mw(req: AxRequest, next: axum::middleware::Next) -> Response
 }
 
 async fn healthz(State(st): State<Arc<AppState>>) -> Response {
-    // Readiness, not just liveness: a wedged or read-only database must show up here so a
-    // monitor (or supervisor restart loop) can act instead of a permanent "ok".
+    // Readiness, not just liveness: a wedged or read-only database must be reported here so a
+    // monitor can act instead of seeing a permanent "ok".
     let probe = st.db_blocking(|db| Ok((db.ping(), db.get_setting("maintenance").ok().flatten()))).await.unwrap_or((false, None));
     let (db_ok, maint_setting) = probe;
     let maintenance = maint_setting.as_deref() == Some("1");
@@ -493,10 +493,10 @@ fn to_dto(cfg: &Config, v: VideoRow) -> VideoDto {
             idx,
             kind: t.kind.clone(),
             label: t.label.clone(),
-            // Size is filled in by the scanner. Never stat the sidecar here: this runs once per
-            // item on every catalog request, and touching the media disk from a list request
-            // wakes a spinning drive for nothing. Rows indexed before sizes existed simply carry
-            // 0 until the next scan refreshes them.
+            // Size is filled in by the scanner. Do not stat the sidecar here: this runs once per
+            // item on every catalog request, and touching the media disk from a list request wakes
+            // a spinning drive. Rows indexed before sizes existed carry 0 until the next scan
+            // refreshes them.
             size: t.size,
         })
         .collect();
@@ -554,9 +554,9 @@ fn rate_allow(st: &AppState, key: &str, max: usize, window_secs: i64) -> bool {
 
 /// Coarse per-IP limit for the whole API: 600 requests/minute per address.
 ///
-/// Media routes are exempt on purpose: one feed page legitimately opens dozens of posters, and a
-/// video player issues range requests on every seek — throttling those would look like a broken
-/// player, not like protection.
+/// Media routes are exempt by design: one feed page legitimately opens dozens of posters, and a
+/// video player issues range requests on every seek. Throttling those would break playback rather
+/// than provide protection.
 async fn global_rate_mw(
     State(st): State<Arc<AppState>>,
     req: AxRequest,
@@ -587,8 +587,8 @@ fn too_many_requests() -> Response {
 }
 
 /// Extractor for admin handlers: reuses the user verified by `admin_guard_mw` when present
-/// (the normal path for /api/admin/* routes), otherwise performs the check itself. Handlers
-/// that already call this therefore never do a second session lookup on admin routes.
+/// (the normal path for /api/admin/* routes), otherwise performs the check itself. Handlers that
+/// call this therefore perform no second session lookup on admin routes.
 pub(crate) struct AdminUser(pub User);
 
 impl<S> FromRequestParts<S> for AdminUser
