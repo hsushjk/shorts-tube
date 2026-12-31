@@ -1,5 +1,6 @@
 /* Admin console: settings, libraries, logs, tasks, problems, users. */
 import { $, api, applyAnnouncement, escapeHtml, hooks, loadCats, refreshMe, renderMaint, renderMarkdown, renderSide, segHtml, state, toast, toggleSide } from "./app-core.js";
+import { t, tpl } from "./i18n.js";
 
 
 export let scanTimer = null;
@@ -223,7 +224,8 @@ export function pipelineSummaryText(p, st) {
   const tr = (key) => (typeof window.t === "function" ? window.t(key) : key);
   if (!p) return tr("空闲");
   if (p.running) {
-    return `${p.auto ? tr("自动扫描") : tr("手动扫描")} · ${p.message || tr("运行中")} · ${taskProgressText(p)}`;
+    const status = p.message_key ? tpl(p.message_key, p.message_args, p.message) : (p.message || tr("运行中"));
+    return `${p.auto ? tr("自动扫描") : tr("手动扫描")} · ${status} · ${taskProgressText(p)}`;
   }
   const parts = [tr("空闲")];
   if (p.scan_done || p.added) parts.push(`${tr("新增")} ${p.added || 0}`);
@@ -244,9 +246,10 @@ export function renderPipelineStatus() {
 }
 
 export function logLineHtml(l, withWho) {
-  const who = withWho && l.who ? `<span class="log-who">${escapeHtml(l.who)}</span>` : "";
+  const who = withWho && l.who ? `<span class="log-who">${escapeHtml(t(l.who))}</span>` : "";
   const lv = (LOG_LEVEL_TEXT[l.level] || l.level);
-  return `<div class="task-log ${escapeHtml(l.level)}"><span class="log-ts">${escapeHtml(l.ts)}</span><span class="log-lv">${escapeHtml(lv)}</span>${who}<span class="log-msg">${escapeHtml(l.msg)}</span></div>`;
+  const msg = l.key ? tpl(l.key, l.args, l.msg) : l.msg;
+  return `<div class="task-log ${escapeHtml(l.level)}"><span class="log-ts">${escapeHtml(l.ts)}</span><span class="log-lv">${escapeHtml(lv)}</span>${who}<span class="log-msg">${escapeHtml(msg)}</span></div>`;
 }
 
 export function renderLogList(boxId, logs, filter, onFilter) {
@@ -302,11 +305,11 @@ export function renderTaskSummary(p, sum) {
   const dropped = (n) => (n ? `，较早 ${n} 条已滚动淘汰` : "");
   if (sum.warn || (sum.warnings && sum.warnings.length)) {
     lines.push(`<div class="log-sum-warn">warning（${sum.warn}${dropped(sum.warnings_dropped)}）：` +
-      (sum.warnings || []).map((w) => `<div>• ${escapeHtml(w)}</div>`).join("") + `</div>`);
+      (sum.warnings || []).map((w) => `<div>• ${escapeHtml(w.key ? tpl(w.key, w.args, w.msg) : w.msg)}</div>`).join("") + `</div>`);
   }
   if (sum.error || (sum.errors && sum.errors.length)) {
     lines.push(`<div class="log-sum-error">error（${sum.error}${dropped(sum.errors_dropped)}）：` +
-      (sum.errors || []).map((e) => `<div>• ${escapeHtml(e)}</div>`).join("") + `</div>`);
+      (sum.errors || []).map((e) => `<div>• ${escapeHtml(e.key ? tpl(e.key, e.args, e.msg) : e.msg)}</div>`).join("") + `</div>`);
   }
   return lines.join("");
 }

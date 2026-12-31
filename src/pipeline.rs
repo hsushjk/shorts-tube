@@ -23,6 +23,11 @@ pub struct PipelineProgress {
     /// scan | probe | transcode | cover | done | cancelled | failed
     pub phase: String,
     pub message: String,
+    /// i18n key + arguments for `message`; the client prefers these over the Chinese text.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub message_key: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub message_args: Vec<String>,
     pub added: u64,
     pub updated: u64,
     pub removed: u64,
@@ -107,10 +112,22 @@ impl PipelineState {
         f(&mut p);
     }
 
-    pub fn set_phase(&self, phase: &str, message: impl Into<String>) {
+    /// Like `set_phase`, but also carries the i18n key and its arguments.
+    pub fn set_phase_k(&self, phase: &str, key: &str, args: Vec<String>, message: impl Into<String>) {
         self.update(|p| {
             p.phase = phase.to_string();
             p.message = message.into();
+            p.message_key = key.to_string();
+            p.message_args = args;
+        });
+    }
+
+    /// Sets only the status line, keeping the phase, with an i18n key.
+    pub fn set_message_k(&self, key: &str, args: Vec<String>, message: impl Into<String>) {
+        self.update(|p| {
+            p.message = message.into();
+            p.message_key = key.to_string();
+            p.message_args = args;
         });
     }
 
@@ -125,6 +142,8 @@ impl PipelineState {
             run_id,
             phase: "scan".into(),
             message: "开始扫描".into(),
+            message_key: "phase.begin".into(),
+            message_args: Vec::new(),
             ..Default::default()
         };
         run_id
@@ -147,10 +166,11 @@ pub fn spawn(st: Arc<AppState>, auto: bool) -> bool {
     let ps = Arc::clone(&st.pipeline);
     let run_id = ps.begin(auto);
     st.logs.begin_run();
-    st.logs.info(format!(
-        "开始{}（run {run_id}）",
-        if auto { "自动扫描媒体库" } else { "手动扫描媒体库" }
-    ));
+    if auto {
+        st.logs.info_k("log.run.start.auto", vec![run_id.to_string()], format!("开始自动扫描媒体库（run {run_id}）"));
+    } else {
+        st.logs.info_k("log.run.start.manual", vec![run_id.to_string()], format!("开始手动扫描媒体库（run {run_id}）"));
+    }
     let ps_join = Arc::clone(&st.pipeline);
     let handle = std::thread::spawn(move || {
         tracing::info!("预处理流水线开始（{}，run {run_id}）", if auto { "自动" } else { "手动" });
@@ -167,36 +187,48 @@ pub fn spawn(st: Arc<AppState>, auto: bool) -> bool {
             }
         };
         if ps.cancelled() {
-            ps.update(|p| p.message = "已取消".into());
+            ps.set_message_k("phase.cancelled", Vec::new(), "已取消");
             ps.finish("cancelled");
-            st.logs.warn("扫描已取消");
+            st.logs.warn_k("log.scan.cancelled", Vec::new(), "扫描已取消");
             return;
         }
         match res {
             Ok(()) => {
-                let msg = {
+                let (msg, args) = {
                     let p = ps.snapshot();
-                    format!(
-                        "完成：扫描 {} · 编码 {}/{} · 转码 {}/{} · 封面 {}/{} · 新增 {} · 更新 {} · 移除 {}",
-                        p.scan_done, p.probe_done, p.probe_total, p.transcode_done,
-                        p.transcode_total, p.cover_done, p.cover_total,
-                        p.added, p.updated, p.removed
+                    let args = vec![
+                        p.scan_done.to_string(), p.probe_done.to_string(), p.probe_total.to_string(),
+                        p.transcode_done.to_string(), p.transcode_total.to_string(),
+                        p.cover_done.to_string(), p.cover_total.to_string(),
+                        p.added.to_string(), p.updated.to_string(), p.removed.to_string(),
+                    ];
+                    (
+                        format!(
+                            "完成：扫描 {} · 编码 {}/{} · 转码 {}/{} · 封面 {}/{} · 新增 {} · 更新 {} · 移除 {}",
+                            p.scan_done, p.probe_done, p.probe_total, p.transcode_done,
+                            p.transcode_total, p.cover_done, p.cover_total,
+                            p.added, p.updated, p.removed
+                        ),
+                        args,
                     )
                 };
-                ps.update(|p| p.message = msg.clone());
+                ps.set_message_k("phase.done", args.clone(), msg.clone());
                 ps.finish("done");
-                st.logs.info(msg.clone());
-                st.activity.info("系统", format!("{}{msg}", if auto { "自动扫描" } else { "手动扫描" }));
+                st.logs.info_k("log.pipeline.done", args.clone(), msg.clone());
+                st.activity.info_k(
+                    "系统",
+                    if auto { "act.scan.done.auto" } else { "act.scan.done.manual" },
+                    args,
+                    msg.clone(),
+                );
                 tracing::info!("预处理流水线{msg}");
             }
             Err(e) => {
-                ps.update(|p| {
-                    p.errors += 1;
-                    p.message = format!("失败：{e}");
-                });
+                ps.update(|p| p.errors += 1);
+                ps.set_message_k("phase.failed", vec![e.clone()], format!("失败：{e}"));
                 ps.finish("failed");
-                st.logs.error(format!("扫描失败：{e}"));
-                st.activity.error("系统", format!("扫描失败：{e}"));
+                st.logs.error_k("log.scan.failed", vec![e.clone()], format!("扫描失败：{e}"));
+                st.activity.error_k("系统", "act.scan.failed", vec![e.clone()], format!("扫描失败：{e}"));
                 tracing::warn!("预处理流水线失败: {e}");
             }
         }
@@ -241,18 +273,18 @@ fn run_inner(st: &Arc<AppState>, ps: &Arc<PipelineState>) -> Result<(), String> 
         p.transcode_failed = 0;
     });
     if !todo.is_empty() {
-        st.logs.info(format!("需要转码 {} 个文件", todo.len()));
+        st.logs.info_k("log.transcode.need", vec![todo.len().to_string()], format!("需要转码 {} 个文件", todo.len()));
         for (i, row) in todo.iter().enumerate() {
             if ps.cancelled() {
                 return Ok(());
             }
             let idx = i as u64 + 1;
-            ps.set_phase("transcode", format!("转码 {} · {}", idx, row.rel_path));
+            ps.set_phase_k("transcode", "phase.transcode", vec![idx.to_string(), row.rel_path.clone()], format!("转码 {} · {}", idx, row.rel_path));
             ps.update(|p| p.transcode_done = idx - 1);
             match crate::transcode::convert_row(st, row, height, overwrite, &ps.cancel_flag()) {
                 Ok(()) => {
                     ps.update(|p| p.transcode_done = idx);
-                    st.logs.info(format!("转码完成 {idx}/{}：{}", todo.len(), row.rel_path));
+                    st.logs.info_k("log.transcode.done", vec![idx.to_string(), todo.len().to_string(), row.rel_path.clone()], format!("转码完成 {idx}/{}：{}", todo.len(), row.rel_path));
                 }
                 Err(e) => {
                     if ps.cancelled() {
@@ -262,7 +294,7 @@ fn run_inner(st: &Arc<AppState>, ps: &Arc<PipelineState>) -> Result<(), String> 
                         p.transcode_failed += 1;
                         p.errors += 1;
                     });
-                    st.logs.warn(format!("转码失败：{}（{e}）", row.rel_path));
+                    st.logs.warn_k("log.transcode.fail", vec![row.rel_path.clone(), format!("{e}")], format!("转码失败：{}（{e}）", row.rel_path));
                     tracing::warn!("转码失败 (media {}): {e}", row.id);
                     let _ = st.db.set_transcode_failed(row.id, true);
                 }
@@ -305,8 +337,8 @@ fn cover_stage(st: &Arc<AppState>, ps: &Arc<PipelineState>) {
         p.cover_done = 0;
         p.cover_failed = 0;
     });
-    st.logs.info(format!("待生成封面 {total} 个（宽度 {width}px · 并发 {workers}）"));
-    ps.set_phase("cover", format!("生成封面并发布（{total} 个）"));
+    st.logs.info_k("log.cover.start", vec![total.to_string(), width.to_string(), workers.to_string()], format!("待生成封面 {total} 个（宽度 {width}px · 并发 {workers}）"));
+    ps.set_phase_k("cover", "phase.cover", vec![total.to_string()], format!("生成封面并发布（{total} 个）"));
     let queue = Arc::new(Mutex::new(VecDeque::from(todo)));
     let done = Arc::new(AtomicU64::new(0));
     let failed = Arc::new(AtomicU64::new(0));
@@ -335,21 +367,19 @@ fn cover_stage(st: &Arc<AppState>, ps: &Arc<PipelineState>) {
                 match st.db.mark_published(row.id) {
                     Ok(()) => {
                         let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-                        ps.update(|p| {
-                            p.cover_done = n;
-                            p.message = format!("生成封面并发布 {n}/{total}");
-                        });
-                        st.logs.info(format!("封面完成 {n}/{total}：{}", row.rel_path));
+                        ps.update(|p| p.cover_done = n);
+                        ps.set_message_k("phase.cover.progress", vec![n.to_string(), total.to_string()], format!("生成封面并发布 {n}/{total}"));
+                        st.logs.info_k("log.cover.done", vec![n.to_string(), total.to_string(), row.rel_path.clone()], format!("封面完成 {n}/{total}：{}", row.rel_path));
                     }
                     Err(e) => {
                         failed.fetch_add(1, Ordering::Relaxed);
-                        st.logs.warn(format!("封面已生成但发布失败：{}（{e}）", row.rel_path));
+                        st.logs.warn_k("log.cover.publish_fail", vec![row.rel_path.clone(), format!("{e}")], format!("封面已生成但发布失败：{}（{e}）", row.rel_path));
                         tracing::warn!("发布失败 media {}: {e}", row.id);
                     }
                 }
             } else {
                 failed.fetch_add(1, Ordering::Relaxed);
-                st.logs.warn(format!("封面生成失败（保持隐藏）：{}", row.rel_path));
+                st.logs.warn_k("log.cover.fail", vec![row.rel_path.clone()], format!("封面生成失败（保持隐藏）：{}", row.rel_path));
                 tracing::warn!("封面生成失败，保持隐藏: {}", row.rel_path);
             }
         }));
@@ -413,7 +443,7 @@ mod tests {
         assert!(s.is_running());
         let snap = s.snapshot();
         assert!(snap.running && snap.auto && snap.phase == "scan");
-        s.set_phase("transcode", "x");
+        s.set_phase_k("transcode", "", Vec::new(), "x");
         s.update(|p| p.transcode_done = 3);
         let snap = s.snapshot();
         assert_eq!(snap.phase, "transcode");

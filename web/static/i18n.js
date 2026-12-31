@@ -30,6 +30,8 @@ const DICT = {
     "密码": "Password",
     "退出登录": "Sign out",
     "管理员": "Administrator",
+    "系统": "System",
+    "访客": "Guest",
     "管理服务器": "Manage server",
     "早上好": "Good morning",
     "中午好": "Good afternoon",
@@ -435,6 +437,73 @@ const DICT = {
   },
 };
 
+/* Message catalogue for server-sent keys (logs, activity, pipeline progress).
+   The server sends `{key, args, msg}`; `tpl()` renders English from here and falls back to msg. */
+const KEYS_EN = {
+  "log.run.start.auto": "Started automatic library scan (run {0})",
+  "log.run.start.manual": "Started manual library scan (run {0})",
+  "log.scan.start": "Scanning library \u201c{0}\u201d: {1}",
+  "log.scan.done": "Scan of \u201c{0}\u201d finished: added {1} \u00b7 updated {2} \u00b7 removed {3} \u00b7 errors {4}",
+  "log.scan.cancelled": "Scan cancelled",
+  "log.scan.failed": "Scan failed: {0}",
+  "log.probe.need": "Library \u201c{0}\u201d has {1} file(s) to probe",
+  "log.probe.fail": "Cannot probe codecs: {0}",
+  "log.probe.progress": "Probing codecs {0}/{1}",
+  "log.transcode.need": "{0} file(s) need transcoding",
+  "log.transcode.done": "Transcoded {0}/{1}: {2}",
+  "log.transcode.fail": "Transcode failed: {0} ({1})",
+  "log.cover.start": "{0} cover(s) to generate (width {1}px \u00b7 {2} workers)",
+  "log.cover.done": "Cover {0}/{1}: {2}",
+  "log.cover.publish_fail": "Cover generated but publishing failed: {0} ({1})",
+  "log.cover.fail": "Cover generation failed (stays hidden): {0}",
+  "log.pipeline.done": "Done: scanned {0} \u00b7 probed {1}/{2} \u00b7 transcoded {3}/{4} \u00b7 covers {5}/{6} \u00b7 added {7} \u00b7 updated {8} \u00b7 removed {9}",
+  "phase.begin": "Starting scan",
+  "phase.scan.all": "Scanning libraries ({0} total)",
+  "phase.scan.lib": "Scanning library: {0}",
+  "phase.scan.progress": "Scanning {0}/{1}",
+  "phase.probe.lib": "Probing codecs: {0}",
+  "phase.probe.progress": "Probing codecs {0}/{1}",
+  "phase.transcode": "Transcoding {0} \u00b7 {1}",
+  "phase.cover": "Generating covers and publishing ({0})",
+  "phase.cover.progress": "Generating covers and publishing {0}/{1}",
+  "phase.done": "Done: scanned {0} \u00b7 probed {1}/{2} \u00b7 transcoded {3}/{4} \u00b7 covers {5}/{6} \u00b7 added {7} \u00b7 updated {8} \u00b7 removed {9}",
+  "phase.failed": "Failed: {0}",
+  "phase.cancelled": "Cancelled",
+  "act.login": "Signed in",
+  "act.login_fail": "Sign-in failed: {0}",
+  "act.register": "Registered and signed in",
+  "act.password": "Changed password",
+  "act.logout": "Signed out",
+  "act.like": "Liked \u201c{0}\u201d",
+  "act.unlike": "Unliked \u201c{0}\u201d",
+  "act.play": "Played \u201c{0}\u201d",
+  "act.scan.trigger": "Triggered \u201cScan libraries\u201d",
+  "act.scan.dup": "Clicked \u201cScan libraries\u201d again: already running",
+  "act.scan.failed": "Scan failed: {0}",
+  "act.scan.done.auto": "Automatic scan finished \u2014 " + "scanned {0} \u00b7 probed {1}/{2} \u00b7 transcoded {3}/{4} \u00b7 covers {5}/{6} \u00b7 added {7} \u00b7 updated {8} \u00b7 removed {9}",
+  "act.scan.done.manual": "Manual scan finished \u2014 " + "scanned {0} \u00b7 probed {1}/{2} \u00b7 transcoded {3}/{4} \u00b7 covers {5}/{6} \u00b7 added {7} \u00b7 updated {8} \u00b7 removed {9}",
+  "act.lib.add": "Added library \u201c{0}\u201d",
+  "act.lib.update": "Updated library \u201c{0}\u201d",
+  "act.lib.delete": "Deleted library \u201c{0}\u201d",
+  "act.user.create": "Created member \u201c{0}\u201d",
+  "act.user.reset": "Reset member password (user {0})",
+  "act.user.role": "Changed member role (user {0} \u2192 {1})",
+  "act.settings.save": "Changed server/library settings",
+  "act.server.restart": "Restarted service",
+  "act.server.stop": "Stopped service",
+};
+
+/** Renders a server message: prefers the English catalogue, falls back to the server text. */
+export function tpl(key, args, fallback) {
+  const text = fallback || key || "";
+  if (!key) return text;
+  const en = KEYS_EN[key];
+  if (en === undefined || currentLang() === "zh") return text;
+  let out = en;
+  (args || []).forEach((a, i) => { out = out.split("{" + i + "}").join(String(a)); });
+  return out;
+}
+
 /* Dynamic text rules (regex -> replacement) for text nodes containing numbers or names. */
 const RULES = [
   [/^第 (\d+) \/ (\d+) 页$/, (m) => `Page ${m[1]} / ${m[2]}`],
@@ -612,7 +681,7 @@ export function applyLanguage() {
   walkAll(document.body, translateAny);
 }
 
-window.STI18N = { t, applyLanguage, resolveLang, currentLang, langs: () => available.slice() };
+window.STI18N = { t, tpl, applyLanguage, resolveLang, currentLang, langs: () => available.slice() };
 
 if (document.readyState === "loading") {
   document.addEventListener("DOMContentLoaded", () => { ensureObserver(); applyLanguage(); });

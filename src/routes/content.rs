@@ -374,7 +374,11 @@ pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
     match st.db.toggle_like(user.id, req.media_id) {
         Ok(liked) => {
             let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
-            st.activity.info(&user.username, format!("{}视频「{}」", if liked { "收藏" } else { "取消收藏" }, title));
+            if liked {
+                st.activity.info_k(&user.username, "act.like", vec![title.to_string()], format!("收藏视频「{}」", title));
+            } else {
+                st.activity.info_k(&user.username, "act.unlike", vec![title.to_string()], format!("取消收藏视频「{}」", title));
+            }
             Json(json!({ "liked": liked })).into_response()
         }
         Err(e) => internal_error(e),
@@ -393,7 +397,7 @@ pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
             if visible.iter().any(|id| id == &media.library_id) {
                 let _ = st.db.record_view(user.id, req.media_id);
                 let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
-                st.activity.info(&user.username, format!("播放视频「{}」", title));
+                st.activity.info_k(&user.username, "act.play", vec![title.to_string()], format!("播放视频「{}」", title));
             }
         }
     } else {
@@ -406,7 +410,7 @@ pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
                 .collect();
             if visible.iter().any(|id| id == &media.library_id) {
                 let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
-                st.activity.info("访客", format!("播放视频「{}」", title));
+                st.activity.info_k("访客", "act.play", vec![title.to_string()], format!("播放视频「{}」", title));
             }
         }
     }

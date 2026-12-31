@@ -21,7 +21,7 @@ const PROBE_TIMEOUT_SECS: u64 = 60;
 pub fn scan_all(st: &Arc<AppState>, ps: &Arc<PipelineState>) {
     let cfg = st.config();
     let total_libs = cfg.libraries.len();
-    ps.set_phase("scan", format!("扫描媒体库（共 {total_libs} 个）"));
+    ps.set_phase_k("scan", "phase.scan.all", vec![total_libs.to_string()], format!("扫描媒体库（共 {total_libs} 个）"));
     for lib in cfg.libraries.iter() {
         if ps.cancelled() {
             return;
@@ -34,8 +34,8 @@ pub fn scan_all(st: &Arc<AppState>, ps: &Arc<PipelineState>) {
                 None
             }
         };
-        ps.set_phase("scan", format!("扫描媒体库：{}", lib.name));
-        st.logs.info(format!("扫描媒体库「{}」：{}", lib.name, lib.path));
+        ps.set_phase_k("scan", "phase.scan.lib", vec![lib.name.clone()], format!("扫描媒体库：{}", lib.name));
+        st.logs.info_k("log.scan.start", vec![lib.name.clone(), lib.path.clone()], format!("扫描媒体库「{}」：{}", lib.name, lib.path));
         let (added, updated, removed, errors) =
             scan_library(st, &cfg, lib, ps);
         ps.update(|p| {
@@ -44,12 +44,13 @@ pub fn scan_all(st: &Arc<AppState>, ps: &Arc<PipelineState>) {
             p.removed += removed;
             p.errors += errors;
         });
-        st.logs.info(format!(
-            "扫描完成「{}」：新增 {} · 更新 {} · 移除 {} · 错误 {}",
-            lib.name, added, updated, removed, errors
-        ));
+        st.logs.info_k(
+            "log.scan.done",
+            vec![lib.name.clone(), added.to_string(), updated.to_string(), removed.to_string(), errors.to_string()],
+            format!("扫描完成「{}」：新增 {} · 更新 {} · 移除 {} · 错误 {}", lib.name, added, updated, removed, errors),
+        );
         if !ps.cancelled() {
-            ps.set_phase("probe", format!("检测编码：{}", lib.name));
+            ps.set_phase_k("probe", "phase.probe.lib", vec![lib.name.clone()], format!("检测编码：{}", lib.name));
             let probe_errors = probe_library(st, lib, ps);
             ps.update(|p| p.errors += probe_errors);
         }
@@ -177,6 +178,8 @@ fn scan_library(
                 p.scan_done += 1;
                 if p.scan_done % 200 == 0 || p.scan_total <= 20 {
                     p.message = format!("扫描 {}/{}", p.scan_done, p.scan_total.max(p.scan_done));
+                    p.message_key = "phase.scan.progress".to_string();
+                    p.message_args = vec![p.scan_done.to_string(), p.scan_total.max(p.scan_done).to_string()];
                 }
             });
 
@@ -330,7 +333,7 @@ fn probe_library(st: &Arc<AppState>, lib: &Library, ps: &Arc<PipelineState>) -> 
         p.probe_total += total;
         p.probe_done = base_probed;
     });
-    st.logs.info(format!("媒体库「{}」需要检测编码 {} 个文件", lib.name, total));
+    st.logs.info_k("log.probe.need", vec![lib.name.clone(), total.to_string()], format!("媒体库「{}」需要检测编码 {} 个文件", lib.name, total));
     let workers = 2;
     let mut handles = Vec::new();
     for _ in 0..workers {
@@ -365,7 +368,7 @@ fn probe_library(st: &Arc<AppState>, lib: &Library, ps: &Arc<PipelineState>) -> 
                 // otherwise every scan would retry the same broken file forever.
                 let _ = db.set_probe_failed(id, true);
                 *failures.lock().unwrap() += 1;
-                logs.warn(format!("无法探测编码：{}", path.display()));
+                logs.warn_k("log.probe.fail", vec![path.display().to_string()], format!("无法探测编码：{}", path.display()));
                 tracing::warn!("无法探测编码: {}", path.display());
             }
             let n = {
@@ -379,10 +382,12 @@ fn probe_library(st: &Arc<AppState>, lib: &Library, ps: &Arc<PipelineState>) -> 
                 p.probe_done = base_probed + n;
                 let line = format!("检测编码 {}/{}", n, total);
                 p.message = line;
+                p.message_key = "phase.probe.progress".to_string();
+                p.message_args = vec![n.to_string(), total.to_string()];
                 (p.probe_done, p.probe_total.max(p.probe_done))
             };
             if probe_done % 200 == 0 {
-                logs.info(format!("正在检测编码 {probe_done}/{probe_total}"));
+                logs.info_k("log.probe.progress", vec![probe_done.to_string(), probe_total.to_string()], format!("正在检测编码 {probe_done}/{probe_total}"));
             }
         }));
     }

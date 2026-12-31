@@ -112,7 +112,7 @@ stopasgroup=true
 
 ## 配置
 
-完整选项见 [`config.example.toml`](config.example.toml)。绝大多数设置可直接在管理页修改：
+完整选项见 [`config.example.toml`](config.example.toml)，每个键存在哪里、谁覆盖谁，见 [`docs/CONFIG.md`](docs/CONFIG.md)（唯一的优先级权威说明）。绝大多数设置可直接在管理页修改：
 
 | 位置 | 内容 |
 | --- | --- |
@@ -159,6 +159,9 @@ ADMIN_USER=admin ADMIN_PASS=secret BASE=http://127.0.0.1:7879 tests/smoke.sh
 # 浏览器测试需要先以 --remote-debugging-port=9222 启动 Chromium
 BASE=http://127.0.0.1:7879 node tests/e2e.mjs
 ADMIN_USER=admin ADMIN_PASS=secret BASE=http://127.0.0.1:7879 node tests/e2e-admin.mjs
+
+# 管理端接口集成测试（自建临时实例与临时库，不碰生产数据）
+bash tests/admin_api.sh target/release/shortstube
 
 # 在 7896 端口启动临时实例，不影响生产数据
 tests/transcode.sh
@@ -254,6 +257,13 @@ sqlite3 data/shorts-tube.db ".backup data/backup.db"
 ```
 
 恢复时放回 `data/` 与 `config.toml` 并挂载媒体路径；若有隐藏中的待处理条目，点一次「扫描媒体库」或等空闲自动扫描即可继续完成转码与封面。
+
+部署请用 `scripts/deploy.sh`：它先做数据库与 `web/` 的成对备份，再安装二进制、重启并做健康检查，最后按 `KEEP`（默认 5）删除最旧的备份，避免 `data/` 每部署一次就多涨几十 MB。
+
+```bash
+DRY_RUN=1 scripts/deploy.sh        # 先看会做什么
+KEEP=10 scripts/deploy.sh          # 正式部署并保留 10 份备份
+```
 
 ## 已知限制
 

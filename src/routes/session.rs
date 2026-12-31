@@ -156,7 +156,7 @@ pub(super) async fn api_login(
     }
     match auth::login(&st.db, &req.username, &req.password) {
         Ok((user, token)) => {
-            st.activity.info(&user.username, "登录");
+            st.activity.info_k(&user.username, "act.login", Vec::new(), "登录");
             (
                 StatusCode::OK,
                 [(header::SET_COOKIE, session_cookie(&token))],
@@ -165,8 +165,10 @@ pub(super) async fn api_login(
                 .into_response()
         }
         Err(e) => {
-            st.activity.warn(
+            st.activity.warn_k(
                 &req.username,
+                "act.login_fail",
+                vec![e.to_string()],
                 format!("登录失败：{}", e),
             );
             (StatusCode::UNAUTHORIZED, Json(json!({ "error": e.to_string() }))).into_response()
@@ -191,7 +193,7 @@ pub(super) async fn api_register(
     }
     match auth::register(&st.db, &req.username, &req.password) {
         Ok((user, token)) => {
-            st.activity.info(&user.username, "注册并登录");
+            st.activity.info_k(&user.username, "act.register", Vec::new(), "注册并登录");
             (
                 StatusCode::OK,
                 [(header::SET_COOKIE, session_cookie(&token))],
@@ -239,7 +241,7 @@ pub(super) async fn api_change_password(
     if let Some(token) = current_token(&h) {
         let _ = st.db.delete_other_sessions(user.id, &token);
     }
-    st.activity.info(&user.username, "修改密码");
+    st.activity.info_k(&user.username, "act.password", Vec::new(), "修改密码");
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -255,7 +257,7 @@ pub(super) fn current_token(h: &HeaderMap) -> Option<String> {
 
 pub(super) async fn api_logout(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     if let Some(u) = current_user(&st, &h) {
-        st.activity.info(&u.username, "退出登录");
+        st.activity.info_k(&u.username, "act.logout", Vec::new(), "退出登录");
     }
     let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok());
     if let Some(tok) = auth::session_token(cookie) {

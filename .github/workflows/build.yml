@@ -80,6 +80,9 @@ jobs:
       - name: Pipeline integration test
         run: bash tests/transcode.sh
 
+      - name: Admin API integration test
+        run: bash tests/admin_api.sh target/release/shortstube
+
   build:
     needs: check
     runs-on: ubuntu-22.04
