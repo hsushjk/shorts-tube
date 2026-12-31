@@ -37,10 +37,17 @@ jobs:
           node-version: 22
 
       - name: Check JavaScript syntax
+        # web/static 下的 .js 是原生 ES module，node --check 会按 CommonJS 解析而报
+        # “Cannot use import statement outside a module”；先复制成 .mjs 再校验。
         run: |
-          for f in web/static/*.js tests/*.mjs; do
-            node --check "$f"
+          tmp="$(mktemp -d)"
+          for f in web/static/*.js; do
+            base="$(basename "$f" .js)"
+            cp "$f" "$tmp/$base.mjs"
+            node --check "$tmp/$base.mjs"
           done
+          rm -rf "$tmp"
+          for f in tests/*.mjs; do node --check "$f"; done
 
       - name: Lint
         run: cargo clippy --release --locked --all-targets -- -D warnings
