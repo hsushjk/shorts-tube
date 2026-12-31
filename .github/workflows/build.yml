@@ -49,6 +49,12 @@ jobs:
           rm -rf "$tmp"
           for f in tests/*.mjs; do node --check "$f"; done
 
+      - name: Lint JavaScript
+        # Same config as local `scripts/check.sh`; without this step the ESLint gate only existed
+        # on developer machines.
+        run: |
+          (cd web && npm ci --silent --no-audit --no-fund && npx --no-install eslint static)
+
       - name: Lint
         run: cargo clippy --release --locked --all-targets -- -D warnings
 
