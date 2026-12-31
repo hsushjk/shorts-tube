@@ -1,33 +1,30 @@
-"use strict";
+/* Search / history / likes lists and view switching. */
+import { $, PAGE_SIZE, api, applyAnnouncement, dayLabel, escapeHtml, fmtDay, hooks, refreshMe, renderMaint, renderSide, state, toast, toggleDrawer, toggleSide } from "./app-core.js";
+import { dmCards } from "./app-ass.js";
+import { appendVideos, buildCard, loadFeed, pauseAll, pauseRO, resumeActive, setActive } from "./app-player.js";
+import { stopScanPolling, updateAdminDirtyUI, updateAdminSaveVisibility } from "./app-admin.js";
 
 
-function refreshSideNums() {
-  const nums = document.querySelectorAll(".side-stats .n");
-  if (nums.length === 2) {
-    nums[0].textContent = String(state.history);
-    nums[1].textContent = String(state.likes);
-  }
-}
 
 /* ---------------- Search / lists / pagination ---------------- */
-function getSearchHist() {
+export function getSearchHist() {
   try {
     const arr = JSON.parse(localStorage.getItem("st_search_hist") || "[]");
     return Array.isArray(arr) ? arr.filter((x) => typeof x === "string" && x.trim()).slice(0, 20) : [];
   } catch { return []; }
 }
 
-function saveSearchHist(arr) {
+export function saveSearchHist(arr) {
   try { localStorage.setItem("st_search_hist", JSON.stringify(arr.slice(0, 20))); } catch { /* ignore */ }
 }
 
-function pushSearchHist(q) {
+export function pushSearchHist(q) {
   const arr = getSearchHist().filter((x) => x !== q);
   arr.unshift(q);
   saveSearchHist(arr);
 }
 
-function renderSearchHist() {
+export function renderSearchHist() {
   const box = $("searchHist");
   if (!box) return;
   const arr = getSearchHist();
@@ -51,7 +48,7 @@ function renderSearchHist() {
   });
 }
 
-function openSearch() {
+export function openSearch() {
   toggleDrawer(false);
   switchView("search");
   const input = $("searchInput");
@@ -64,9 +61,9 @@ function openSearch() {
 }
 
 // Monotonic token: a slow response for an older query must not overwrite a newer one.
-let searchSeq = 0;
+export let searchSeq = 0;
 
-async function doSearch(page = 1) {
+export async function doSearch(page = 1) {
   const seq = ++searchSeq;
   const q = $("searchInput").value.trim();
   const body = $("searchBody");
@@ -100,7 +97,7 @@ async function doSearch(page = 1) {
   }
 }
 
-function renderPager(pagerEl, page, total, onPage) {
+export function renderPager(pagerEl, page, total, onPage) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (total <= PAGE_SIZE) {
     pagerEl.hidden = true;
@@ -120,7 +117,7 @@ function renderPager(pagerEl, page, total, onPage) {
   });
 }
 
-function resCardHtml(v, sel, editing, timeText) {
+export function resCardHtml(v, sel, editing, timeText) {
   const cat = v.library_name || "其他";
   const poster = v.has_poster ? `style="background-image:url('/api/poster/${v.id}')"` : "";
   const check = editing ? `<span class="res-check${sel ? " on" : ""}"></span>` : "";
@@ -131,7 +128,7 @@ function resCardHtml(v, sel, editing, timeText) {
   </button>`;
 }
 
-function renderResCards(box, videos, emptyText) {
+export function renderResCards(box, videos, emptyText) {
   if (!videos.length) {
     box.innerHTML = `<div class="empty-hint">${escapeHtml(emptyText)}</div>`;
     return;
@@ -146,7 +143,7 @@ function renderResCards(box, videos, emptyText) {
   });
 }
 
-async function openList(kind) {
+export async function openList(kind) {
   state.listKind = kind;
   state.list = { page: 1, total: 0, videos: [], editing: false, selected: new Set() };
   toggleSide(false);
@@ -156,7 +153,7 @@ async function openList(kind) {
   await loadListPage(1);
 }
 
-async function loadListPage(page) {
+export async function loadListPage(page) {
   state.list.page = page;
   state.list.selected = new Set();
   const body = $("listBody");
@@ -188,7 +185,7 @@ async function loadListPage(page) {
   }
 }
 
-function renderListBody() {
+export function renderListBody() {
   const body = $("listBody");
   const videos = state.list.videos;
   const editing = state.list.editing;
@@ -229,7 +226,7 @@ function renderListBody() {
   });
 }
 
-function renderListTools() {
+export function renderListTools() {
   const el = $("listTools");
   if (!el) return;
   if (!state.me) { el.innerHTML = ""; return; }
@@ -284,7 +281,7 @@ function renderListTools() {
   });
 }
 
-async function playSingle(v) {
+export async function playSingle(v) {
   toggleDrawer(false);
   // The target video may belong to another library; switch to it so the selected section stays consistent.
   if (v && v.library_id && state.catPath && state.catPath !== v.library_id) {
@@ -300,7 +297,7 @@ async function playSingle(v) {
   state.feedToken++; // Discard the in-flight request
   $("feedInner").innerHTML = "";
   if (pauseRO) pauseRO.disconnect();
-  if (typeof dmCards !== "undefined") dmCards.clear();
+  dmCards.clear();
   switchView("feed");
   // Reset the scroll only AFTER the feed view is visible. While it is display:none this is a
   // no-op, and the old offset would survive: the playlist starts at the clicked video, but the
@@ -313,11 +310,11 @@ async function playSingle(v) {
 }
 
 /* ---------------- View switching ---------------- */
-function switchView(view) {
+export function switchView(view) {
   if (state.view === "admin" && view !== "admin" && state.adminDirty) {
     if (!confirm("有未保存的更改，确定离开管理页面吗？")) return;
     state.adminDirty = false;
-    if (typeof updateAdminDirtyUI === "function") updateAdminDirtyUI();
+    hooks.updateAdminDirtyUI?.();
   }
   state.view = view;
   $("viewFeed").hidden = view !== "feed";
@@ -327,8 +324,8 @@ function switchView(view) {
   $("viewMaint").hidden = view !== "maint";
   document.querySelector(".topbar").hidden = view !== "feed";
   if (view !== "admin") {
-    if (typeof stopScanPolling === "function") stopScanPolling();
-    if (typeof updateAdminSaveVisibility === "function") updateAdminSaveVisibility(false);
+    hooks.stopScanPolling?.();
+    hooks.updateAdminSaveVisibility?.(false);
   }
   if (view !== "feed") pauseAll();
   if (view === "maint") renderMaint();
@@ -342,3 +339,6 @@ function switchView(view) {
     }
   }
 }
+
+
+Object.assign(hooks, { openList, switchView });

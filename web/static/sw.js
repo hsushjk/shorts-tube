@@ -4,7 +4,7 @@
    Offline, cached assets still render the shell (video requires the server anyway).
    Video streams, danmaku, APIs, and posters are never cached. */
 
-const CACHE = "shorts-tube-v6";
+const CACHE = "shorts-tube-v7";
 const SHELL = [
   "/",
   "/static/style.css",

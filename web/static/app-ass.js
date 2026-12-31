@@ -1,17 +1,20 @@
-"use strict";
+/* ASS danmaku parser and renderer. */
+import { t } from "./i18n.js";
+import { $, STPrefs, api } from "./app-core.js";
+
 
 
 /* ---------------- Danmaku (ASS renderer) ---------------- */
-const assCache = new Map();
-const dmCards = new Set();
+export const assCache = new Map();
+export const dmCards = new Set();
 
-function assTimeToSec(s) {
+export function assTimeToSec(s) {
   const m = String(s).trim().match(/^(\d+):(\d{1,2}):(\d{1,2})[.:](\d{1,2})$/);
   if (!m) return NaN;
   return +m[1] * 3600 + +m[2] * 60 + +m[3] + +m[4].padEnd(2, "0") / 100;
 }
 
-function parseAss(text) {
+export function parseAss(text) {
   const events = [];
   let playResX = 1920, playResY = 1080, defFs = 40;
   let fmt = null, section = "";
@@ -71,7 +74,7 @@ function parseAss(text) {
   return { events, playResX, playResY, defFs };
 }
 
-function clearDmCard(card) {
+export function clearDmCard(card) {
   for (const s of Array.from(dmCards)) {
     if (s.card === card) {
       s.items.forEach((it) => it.el.remove());
@@ -80,15 +83,15 @@ function clearDmCard(card) {
   }
 }
 
-function attachDanmaku(card, vid, mediaId, track = 0) {
+export function attachDanmaku(card, vid, mediaId, track = 0) {
   const layer = card.querySelector(".dm-layer");
   if (!layer) return;
   dmCards.add({ card, vid, layer, mediaId, track, ev: null, fetched: false, spawnIdx: 0, items: [], lastT: -1, laneBusy: new Map() });
 }
 
-const assFailAt = new Map(); // key -> timestamp of last failed fetch; retry after 30s
+export const assFailAt = new Map(); // key -> timestamp of last failed fetch; retry after 30s
 
-async function fetchAss(mediaId, track = 0) {
+export async function fetchAss(mediaId, track = 0) {
   const key = track ? `${mediaId}:${track}` : `${mediaId}`;
   if (assCache.has(key)) return assCache.get(key);
   const failed = assFailAt.get(key);
@@ -108,7 +111,7 @@ async function fetchAss(mediaId, track = 0) {
   return parsed;
 }
 
-function dmAnchorCss(an) {
+export function dmAnchorCss(an) {
   switch (an) {
     case 8: case 4: case 6: return " translate(-50%, 0)";
     case 2: case 1: case 3: return " translate(-50%, -100%)";
@@ -116,7 +119,7 @@ function dmAnchorCss(an) {
   }
 }
 
-function dmSafeBottom(s, H) {
+export function dmSafeBottom(s, H) {
   // The bottom info block (category chip + title) is a safe area: video may
   // extend behind it, but danmaku must stay above it.
   const now = performance.now ? performance.now() : Date.now();
@@ -134,7 +137,7 @@ function dmSafeBottom(s, H) {
   return s.safeBottom;
 }
 
-function dmSpawn(s, e, t) {
+export function dmSpawn(s, e, t) {
   const el = document.createElement("div");
   el.className = "dm-el";
   el.textContent = e.text;
@@ -174,7 +177,7 @@ function dmSpawn(s, e, t) {
   s.items.push({ e, el, start: e.start, end: e.end, w: 0, laneY });
 }
 
-function dmTick() {
+export function dmTick() {
   // Schedule the next frame first: every early return below (hidden tab, no danmaku card) must
   // not kill the loop, otherwise danmaku stops for good after the first empty frame.
   requestAnimationFrame(dmTick);

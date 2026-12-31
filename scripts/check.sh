@@ -3,8 +3,14 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-echo "== node --check web/static/*.js =="
-for f in web/static/*.js; do node --check "$f"; done
+echo "== node --check web/static/*.js (as ES modules) =="
+tmp="$(mktemp -d)"
+for f in web/static/*.js; do
+  base="$(basename "$f" .js)"
+  cp "$f" "$tmp/$base.mjs"
+  node --check "$tmp/$base.mjs"
+done
+rm -rf "$tmp"
 if [ -f tests/e2e.mjs ]; then node --check tests/e2e.mjs; fi
 echo "JS OK"
 

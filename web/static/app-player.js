@@ -1,8 +1,12 @@
-"use strict";
+/* Player: feed rendering, playback, subtitles, danmaku wiring, debug overlay. */
+import { t } from "./i18n.js";
+import { $, ICON, STPrefs, api, escapeHtml, fmtClock, hooks, pad2, refreshSideNums, renderSide, scrollBy, state, svg, toast } from "./app-core.js";
+import { attachDanmaku, clearDmCard, dmCards } from "./app-ass.js";
+
 
 
 /* ---------------- Feed ---------------- */
-async function loadFeed(reset = false) {
+export async function loadFeed(reset = false) {
   // A reset always preempts an in-flight request (stale responses are discarded by token);
   // regular page loads are ignored while loading.
   if (!reset && state.loading) return;
@@ -17,7 +21,7 @@ async function loadFeed(reset = false) {
       state.feedStale = false;
       $("feedInner").innerHTML = "";
       if (pauseRO) pauseRO.disconnect();
-      if (typeof dmCards !== "undefined") dmCards.clear();
+      dmCards.clear();
       $("feedScroll").scrollTop = 0;
     }
     const qs = new URLSearchParams({ limit: "24" });
@@ -46,13 +50,13 @@ async function loadFeed(reset = false) {
   }
 }
 
-function showFeedEmpty(html) {
+export function showFeedEmpty(html) {
   const el = $("feedEmpty");
   el.innerHTML = html;
   el.hidden = false;
 }
 
-function appendVideos(videos) {
+export function appendVideos(videos) {
   const inner = $("feedInner");
   const seen = new Set(state.videos.map((x) => x.id));
   videos.forEach((v) => {
@@ -63,7 +67,7 @@ function appendVideos(videos) {
   });
 }
 
-function buildCard(v, index) {
+export function buildCard(v, index) {
   const p = STPrefs.get();
   const card = document.createElement("article");
   card.className = "card";
@@ -147,7 +151,7 @@ function buildCard(v, index) {
   return card;
 }
 
-function wireCard(card, vid, v) {
+export function wireCard(card, vid, v) {
   vid.addEventListener("play", () => syncPlayState(card));
   vid.addEventListener("pause", () => syncPlayState(card));
   vid.addEventListener("ended", () => {
@@ -378,18 +382,18 @@ function wireCard(card, vid, v) {
   vid.addEventListener("waiting", () => { setStatus(card, "加载中…"); });
 }
 
-function setStatus(card, text) {
+export function setStatus(card, text) {
   const el = card.querySelector(".card-status");
   if (!el) return;
   el.textContent = text;
   el.hidden = !text;
 }
 
-const pauseRO = typeof ResizeObserver !== "undefined"
-  ? new ResizeObserver((entries) => { for (const e of entries) { placePauseIcon(e.target); if (typeof updateLandscapeLayout === "function") updateLandscapeLayout(e.target); } })
+export const pauseRO = typeof ResizeObserver !== "undefined"
+  ? new ResizeObserver((entries) => { for (const e of entries) { placePauseIcon(e.target); updateLandscapeLayout(e.target); } })
   : null;
 
-function videoContentRect(card) {
+export function videoContentRect(card) {
   const vid = card.querySelector("video");
   const cw = card.clientWidth, ch = card.clientHeight;
   const vw = vid ? vid.videoWidth : 0, vh = vid ? vid.videoHeight : 0;
@@ -408,7 +412,7 @@ function videoContentRect(card) {
   return { x: axis(parts[0], cw, w), y: axis(parts[1], ch, h), w, h };
 }
 
-function placePauseIcon(card) {
+export function placePauseIcon(card) {
   const ico = card ? card.querySelector(".pause-ico") : null;
   if (!ico) return;
   const r = videoContentRect(card);
@@ -416,7 +420,7 @@ function placePauseIcon(card) {
   ico.style.top = (r.y + r.h / 2) + "px";
 }
 
-function syncPlayState(card) {
+export function syncPlayState(card) {
   const vid = card.querySelector("video");
   const fab = card.querySelector(".fab");
   const ico = card.querySelector(".pause-ico");
@@ -430,7 +434,7 @@ function syncPlayState(card) {
   }
 }
 
-function attachSource(card) {
+export function attachSource(card) {
   const vid = card.querySelector("video");
   const idx = Number(card.dataset.index);
   const v = state.videos[idx];
@@ -463,14 +467,14 @@ function attachSource(card) {
 }
 
 /* ---------------- Subtitles / multiple ASS tracks ---------------- */
-function applyTracks(card, vid, v) {
+export function applyTracks(card, vid, v) {
   const subs = v.subs || [];
   const sel = card.dataset.trackSel || "";
   const on = !!STPrefs.get().danmaku;
   const key = sel + "|" + (on ? 1 : 0) + "|" + subs.map((t) => t.size || 0).join(",") + "|" + (v.has_ass ? 1 : 0);
   if (card.dataset.trackKey === key) return;
   card.dataset.trackKey = key;
-  if (typeof clearDmCard === "function") clearDmCard(card);
+  clearDmCard(card);
   card.querySelectorAll("track").forEach((t) => t.remove());
   if (sel === "-1") return;
   if (!subs.length) {
@@ -511,7 +515,7 @@ function applyTracks(card, vid, v) {
 }
 
 /* Adds one SRT/VTT track as a native <track>; `onFail` is called if the file cannot load. */
-function attachNativeSub(card, vid, v, idx, t, onFail) {
+export function attachNativeSub(card, vid, v, idx, t, onFail) {
   const el = document.createElement("track");
   el.kind = "subtitles";
   el.label = t.label || t.kind;
@@ -523,7 +527,7 @@ function attachNativeSub(card, vid, v, idx, t, onFail) {
   try { el.track.mode = "showing"; } catch { /* ignore */ }
 }
 
-function refreshTracksAll() {
+export function refreshTracksAll() {
   document.querySelectorAll(".card").forEach((card) => {
     const idx = Number(card.dataset.index);
     const v = state.videos[idx];
@@ -533,25 +537,25 @@ function refreshTracksAll() {
 }
 
 /* ---------------- Resume playback ---------------- */
-const localProgKey = "st_progress";
-const progTimers = new Map();
+export const localProgKey = "st_progress";
+export const progTimers = new Map();
 // "account:video" keys known to have a resume position this session (cleared only if progress exists).
-const progKnown = new Set();
-const progKey = (v) => `${state.me ? state.me.id : 0}:${v.id}`;
+export const progKnown = new Set();
+export const progKey = (v) => `${state.me ? state.me.id : 0}:${v.id}`;
 
-function localProgMap() {
+export function localProgMap() {
   try {
     const m = JSON.parse(localStorage.getItem(localProgKey) || "{}");
     return m && typeof m === "object" ? m : {};
   } catch { return {}; }
 }
 
-function localProgGet(id) {
+export function localProgGet(id) {
   const p = localProgMap()[id];
   return p && typeof p.pos === "number" && isFinite(p.pos) ? p.pos : null;
 }
 
-function localProgSet(id, pos, dur) {
+export function localProgSet(id, pos, dur) {
   try {
     const m = localProgMap();
     if (pos == null) delete m[id];
@@ -560,7 +564,7 @@ function localProgSet(id, pos, dur) {
   } catch { /* ignore */ }
 }
 
-function saveProgress(vid, v, immediate = false) {
+export function saveProgress(vid, v, immediate = false) {
   if (!v || !vid) return;
   if (STPrefs.get().incognito) return; // Incognito browsing does not record progress
   const dur = vid.duration;
@@ -595,7 +599,7 @@ function saveProgress(vid, v, immediate = false) {
   }
 }
 
-function applyResume(card, vid, v) {
+export function applyResume(card, vid, v) {
   if (card.dataset.resumed) return;
   card.dataset.resumed = "1";
   let p = null;
@@ -608,7 +612,7 @@ function applyResume(card, vid, v) {
   try { vid.currentTime = p; } catch { /* ignore */ }
 }
 
-function setActive(index) {
+export function setActive(index) {
   const cards = $("feedInner").children;
   // Check the card BEFORE writing activeIndex: during a feed reset the scroll handler can fire
   // while the DOM is empty, and claiming an index without a card left the first video black.
@@ -636,7 +640,7 @@ function setActive(index) {
   if (v) updateDebug(card, vid, v);
 }
 
-function resumeActive() {
+export function resumeActive() {
   if (state.view !== "feed" || state.sideOpen) return;
   const card = $("feedInner").children[state.activeIndex];
   if (!card) return;
@@ -644,7 +648,7 @@ function resumeActive() {
   if (vid) playWithFallback(vid);
 }
 
-function ensurePlaying() {
+export function ensurePlaying() {
   if (state.activeIndex < 0 && state.videos.length > 0) {
     setActive(0);
     return;
@@ -657,7 +661,7 @@ function ensurePlaying() {
   resumeActive();
 }
 
-function pauseAll() {
+export function pauseAll() {
   document.querySelectorAll(".card video").forEach((v) => {
     const card = v.closest(".card");
     const idx = card ? Number(card.dataset.index) : -1;
@@ -667,7 +671,7 @@ function pauseAll() {
   });
 }
 
-function maybePrefetch() {
+export function maybePrefetch() {
   const next = state.activeIndex + 1;
   const card = $("feedInner").children[next];
   if (card) {
@@ -682,16 +686,16 @@ function maybePrefetch() {
   }
 }
 
-function currentCardIndex() {
+export function currentCardIndex() {
   const scroll = $("feedScroll");
   const h = scroll.clientHeight || 1;
   return Math.round(scroll.scrollTop / h);
 }
 
 /* Desired sound state; autoMuted = temporarily muted by browser autoplay policy (not persisted). */
-function isSoundOn() { return !!STPrefs.get().sound && !state.autoMuted; }
+export function isSoundOn() { return !!STPrefs.get().sound && !state.autoMuted; }
 
-function playWithFallback(vid) {
+export function playWithFallback(vid) {
   if (!vid.currentSrc && !vid.src) return; // Source not attached yet (lazy loading)
   const want = !!STPrefs.get().sound;
   vid.muted = !want;
@@ -710,7 +714,7 @@ function playWithFallback(vid) {
   }
 }
 
-function recoverSoundOnGesture(e) {
+export function recoverSoundOnGesture(e) {
   if (!state.autoMuted || !STPrefs.get().sound) return;
   if (e && e.target && e.target.closest && e.target.closest('.cap-btn[data-act="mute"]')) return;
   state.autoMuted = false;
@@ -724,24 +728,24 @@ function recoverSoundOnGesture(e) {
   syncCapsules();
 }
 
-function applyMute() {
+export function applyMute() {
   const sound = !!STPrefs.get().sound;
   if (sound) state.autoMuted = false;
   document.querySelectorAll(".card video").forEach((v) => { v.muted = !sound; });
 }
 
-function applyRate() {
+export function applyRate() {
   const rate = STPrefs.get().rate || 1;
   document.querySelectorAll(".card video").forEach((v) => { v.playbackRate = rate; });
 }
 
 /* Whether the active video loops; when off, finishing a video scrolls to the next one. */
-function applyLoop() {
+export function applyLoop() {
   const loop = !!STPrefs.get().loop;
   document.querySelectorAll(".card video").forEach((v) => { v.loop = loop; });
 }
 
-function syncCapsules() {
+export function syncCapsules() {
   const p = STPrefs.get();
   document.querySelectorAll(".card").forEach((card) => {
     const id = Number(card.dataset.id);
@@ -771,9 +775,9 @@ function syncCapsules() {
 }
 
 /* Immersive mode is plain fullscreen (like F11): no interface chrome is hidden. */
-function applyImmersiveExtra() { /* fullscreen needs a user gesture; nothing to restore on load */ }
+export function applyImmersiveExtra() { /* fullscreen needs a user gesture; nothing to restore on load */ }
 
-async function applyImmersive(on) {
+export async function applyImmersive(on) {
   if (on) {
     try {
       if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
@@ -790,11 +794,11 @@ async function applyImmersive(on) {
 /* Landscape videos in portrait orientation: lift by an eighth of their rendered height on top of
    the base 42% offset, and show a 全屏观看 button under the picture.
    Landscape devices keep the original layout. */
-function portraitDevice() {
+export function portraitDevice() {
   return window.innerHeight >= window.innerWidth;
 }
 
-function updateLandscapeLayout(card) {
+export function updateLandscapeLayout(card) {
   const vid = card && card.querySelector("video");
   const fsBtn = card && card.querySelector(".card-fs");
   if (!vid) return;
@@ -821,9 +825,9 @@ function updateLandscapeLayout(card) {
   placePauseIcon(card);
 }
 
-function refreshLandscapeLayouts() {
+export function refreshLandscapeLayouts() {
   document.querySelectorAll(".card").forEach((c) => {
-    if (typeof updateLandscapeLayout === "function") updateLandscapeLayout(c);
+    updateLandscapeLayout(c);
   });
 }
 
@@ -832,7 +836,7 @@ function refreshLandscapeLayouts() {
 /* Clears the landscape-fullscreen lock. Every entry path (browser refusal, iOS native player
    dismissal, WebView without the API) must reach this, or scrolling and keyboard paging stay
    dead for the rest of the session. */
-function resetLandscapeFs() {
+export function resetLandscapeFs() {
   if (!state.landscapeFsCard) return;
   state.landscapeFsCard = null;
   try { if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock(); } catch (e) { /* ignore */ }
@@ -840,7 +844,7 @@ function resetLandscapeFs() {
   refreshLandscapeLayouts();
 }
 
-function enterLandscapeFullscreen(card, vid) {
+export function enterLandscapeFullscreen(card, vid) {
   if (!card || !vid) return;
   state.landscapeFsCard = card;
   vid.loop = true;
@@ -884,16 +888,16 @@ document.addEventListener("fullscreenchange", () => {
   if (!fe) {
     if (STPrefs.get().immersive) {
       STPrefs.set({ immersive: false });
-      if (typeof renderSide === "function" && state.sideOpen) renderSide();
+      if (state.sideOpen) renderSide();
     }
   }
 });
 
 /* ---------------- Debug overlay ---------------- */
-const probeCache = new Map();
-let debugTimer = null;
+export const probeCache = new Map();
+export let debugTimer = null;
 
-function dbgSid() {
+export function dbgSid() {
   try {
     const c = sessionStorage.getItem("st_cid");
     if (c) return c.slice(0, 8).toUpperCase();
@@ -902,26 +906,26 @@ function dbgSid() {
   return dbgSid.v;
 }
 
-function tzOffset() {
+export function tzOffset() {
   const off = -new Date().getTimezoneOffset();
   const sign = off >= 0 ? "+" : "-";
   const a = Math.abs(off);
   return `${sign}${pad2(Math.floor(a / 60))}${pad2(a % 60)}`;
 }
 
-function uaKernel(ua) {
+export function uaKernel(ua) {
   const m = ua.match(/Edg\/[\d.]+/) || ua.match(/Chrome\/[\d.]+/) || ua.match(/Firefox\/[\d.]+/) || ua.match(/Version\/[\d.]+(?=.*Safari)/);
   return m ? m[0] : ua.slice(0, 24);
 }
 
-function fmtBytes(n) {
+export function fmtBytes(n) {
   if (!n || n < 0) return "0 B";
   if (n < 1024) return n + " B";
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
   return (n / 1024 / 1024).toFixed(2) + " MB";
 }
 
-function probeBytes(buf) {
+export function probeBytes(buf) {
   const b = new Uint8Array(buf);
   const s = new TextDecoder("latin1").decode(b);
   let vc = "—", ac = "—", color = "—";
@@ -971,7 +975,7 @@ function probeBytes(buf) {
   return { vc, ac, color, ch, rate };
 }
 
-function probeDecoder(v, info) {
+export function probeDecoder(v, info) {
   const ext = (v.rel_path || "").toLowerCase();
   const mime = ext.endsWith(".webm") ? "video/webm" : ext.endsWith(".mov") ? "video/quicktime" : "video/mp4";
   const map = { "H.264": "avc1.42E01E", "HEVC": "hev1.1.6.L93.B0", "AV1": "av01.0.05M.08", "VP9": "vp09.00.10.08", "VP8": "vp08.00.41.08" };
@@ -982,7 +986,7 @@ function probeDecoder(v, info) {
     .catch(() => { info.dec = "本次测试不可测"; });
 }
 
-function startProbe(v) {
+export function startProbe(v) {
   if (!v || !v.id || probeCache.has(v.id)) return probeCache.get(v.id) || null;
   probeCache.set(v.id, { pending: true });
   fetch(`/api/video/${v.id}`, { headers: { Range: "bytes=0-393215" } })
@@ -997,7 +1001,7 @@ function startProbe(v) {
   return { pending: true };
 }
 
-function refreshDebugFor(id) {
+export function refreshDebugFor(id) {
   document.querySelectorAll(".card").forEach((card) => {
     const idx = Number(card.dataset.index);
     const v = state.videos[idx];
@@ -1007,7 +1011,7 @@ function refreshDebugFor(id) {
   });
 }
 
-function syncDebug() {
+export function syncDebug() {
   const on = state.debug;
   document.querySelectorAll(".card").forEach((card) => {
     const dbg = card.querySelector(".dbg");
@@ -1034,7 +1038,7 @@ function syncDebug() {
   }
 }
 
-function updateDebug(card, vid, v) {
+export function updateDebug(card, vid, v) {
   if (!state.debug || !v) return;
   const dbg = card.querySelector(".dbg");
   if (!dbg) return;
@@ -1123,3 +1127,6 @@ function updateDebug(card, vid, v) {
     `client   ${cb} · <video> MediaElement`,
   ].join("\n");
 }
+
+
+Object.assign(hooks, { applyImmersive, applyLoop, loadFeed, pauseAll, resumeActive, syncCapsules, syncDebug });

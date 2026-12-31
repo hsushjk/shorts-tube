@@ -181,14 +181,14 @@ src/transcode.rs         转码执行（判定、转换、覆盖与副本）
 src/thumbs.rs            抽帧、失败标记、并发去重
 src/routes/              路由与中间件（session / content / media / admin / brand）
 web/index.html
-web/static/app-core.js   状态、API 封装、侧栏、认证、偏好
+web/static/app-core.js   核心模块：DOM/API 封装、全局状态、侧栏与布局、文本处理（含统一转义）
 web/static/app-player.js 推荐流、播放器、手势、进度条、调试浮层
 web/static/app-lists.js  搜索、收藏、足迹、分页、列表编辑
 web/static/app-admin.js  管理页各页签
 web/static/app-ass.js    ASS 弹幕解析与渲染（多轨）
-web/static/app.js        视图切换、公告/维护/自定义按钮、启动流程
-web/static/prefs.js      cookie 偏好
-web/static/i18n.js       中英文界面翻译
+web/static/app.js        入口模块：全局事件绑定、启动流程、公告/维护/自定义按钮
+web/static/prefs.js      cookie 偏好（经典脚本，首屏前执行以避免主题闪烁）
+web/static/i18n.js       中英文界面翻译（ES module）
 web/static/sw.js         Service Worker（网络优先）
 web/static/style.css     黑白扁平样式表
 tests/                   冒烟、浏览器 e2e、流水线集成测试
@@ -260,6 +260,7 @@ sqlite3 data/shorts-tube.db ".backup data/backup.db"
 - 浏览器兼容性依赖原生 `<video>`：发布前会强制转码为 H.264/AAC，无法转码的文件保持隐藏并计入失败数。
 - 流水线一次只跑一条；覆盖模式会修改媒体目录中的文件，首次使用前请确认有备份。
 - 服务使用 SQLite 单文件数据库，适合单机与中小规模媒体库。
+- 前端为原生 ES modules，无打包步骤：`web/index.html` 只加载入口 `static/app.js`，其余模块通过 `import` 显式依赖；`app-core.js` 不反向依赖上层模块，跨层调用经由其导出的 `hooks` 注册表。浏览器需支持 `type="module"`（2018 年后的 Chrome/Edge/Safari/Firefox 均可）。修改脚本后刷新即可生效，Service Worker 会对静态资源做网络优先回退。
 
 ## 许可
 

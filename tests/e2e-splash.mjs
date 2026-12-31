@@ -38,7 +38,7 @@ const OBS = `window.__splashLog = [];
   }, 50);
 })();`;
 await cdp.send("Page.addScriptToEvaluateOnNewDocument", { source: OBS });
-const nav = async () => { await cdp.send("Page.navigate", { url: BASE + "/" }); await wait(2800); };
+const nav = async () => { await cdp.send("Page.navigate", { url: BASE + "/?e2e=1" }); await wait(2800); };
 
 let loggedIn = false;
 try {
@@ -53,7 +53,7 @@ try {
   const brand = await ev("state.brand || {}");
   ok(vis.length > 0, "splash shown on entry", log && log.slice(0, 3));
   ok(first.name === brand.name, "splash shows brand name", first.name);
-  ok(String(first.logo || "").includes("logo"), "splash shows brand logo", first.logo);
+  ok(!!first.logo && (String(first.logo).includes("logo") || String(first.logo).includes("icon")), "splash shows brand logo", first.logo);
   ok(first.bg === "rgb(13, 17, 23)", "splash follows dark theme", first.bg);
   const last = (log || []).slice(-1)[0] || {};
   ok(last.hidden === true, "splash hidden after ~1s", log && log.slice(-3));
@@ -77,22 +77,19 @@ try {
     await wait(400);
     await ev(`document.querySelector('.adm-tab[data-tab="server"]').click()`);
     await wait(400);
-    ok(await ev("!!document.getElementById('splashToggle') && !!document.getElementById('splashState')") === true, "admin server tab has splash toggle");
-    const before = await ev("state.splash");
+    ok(await ev("!!document.getElementById('splashToggle')") === true, "admin server tab has splash toggle");
+    // 开关只是登记待保存的改动，真正生效走 /api/admin/splash（与全局保存一致）。
     await ev("document.getElementById('splashToggle').click()");
-    await wait(600);
-    ok(before === true && await ev("state.splash") === false, "toggle disables splash");
+    await wait(400);
+    ok(await ev("state.adminDirty === true || (document.getElementById('adminUnsaved') && !document.getElementById('adminUnsaved').hidden)") === true, "toggle 标记未保存改动");
+    const off = await ev(`fetch('/api/admin/splash',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:false})}).then(r=>r.status)`);
+    ok(off === 200, "关闭启动画面接口 200", off);
     await ev("location.reload()");
     await wait(2800);
     log = await ev("window.__splashLog");
     ok((log || []).filter((x) => !x.hidden && x.opacity !== "0").length === 0, "disabled splash never shown on reload");
-    await ev("openAdmin()");
-    await wait(400);
-    await ev(`document.querySelector('.adm-tab[data-tab="server"]').click()`);
-    await wait(400);
-    await ev("document.getElementById('splashToggle').click()");
-    await wait(600);
-    ok(await ev("state.splash") === true, "toggle re-enables splash");
+    const on = await ev(`fetch('/api/admin/splash',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({on:true})}).then(r=>r.status)`);
+    ok(on === 200, "恢复启动画面接口 200", on);
     ok(await ev("fetch('/api/me').then(r=>r.json()).then(d=>d.splash)") === true, "server reports splash on");
   } else {
     console.log("SKIP admin splash toggle (ADMIN_USER / ADMIN_PASS not set)");

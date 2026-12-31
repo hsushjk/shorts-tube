@@ -1,15 +1,21 @@
-"use strict";
+/* Entry module: global wiring, boot sequence, custom button, presence. */
+import * as coreNs from "./app-core.js";
+import * as playerNs from "./app-player.js";
+import * as listsNs from "./app-lists.js";
+import * as adminNs from "./app-admin.js";
+import * as assNs from "./app-ass.js";
+import * as i18nNs from "./i18n.js";
+import { applyLanguage, t } from "./i18n.js";
+import { $, STPrefs, hooks, api, applyServerPrefs, closeAnnouncement, closeLangSheet, closeMarkdownModal, doMaintLogin, loadCats, mdSafeUrl, openMarkdownModal, refreshMe, renderMaint, renderSide, schedulePrefsPush, scrollBy, state, toast, toggleDrawer, toggleSide } from "./app-core.js";
+import { applyLoop, applyMute, applyRate, currentCardIndex, isSoundOn, loadFeed, maybePrefetch, pauseAll, playWithFallback, recoverSoundOnGesture, refreshTracksAll, resumeActive, saveProgress, setActive, syncCapsules, syncDebug, syncPlayState } from "./app-player.js";
+import { doSearch, openSearch, renderSearchHist, switchView } from "./app-lists.js";
+import { markAdminDirty, saveAllAdminSettings } from "./app-admin.js";
+
 
 
 /* ---------------- Utilities ---------------- */
-function escapeHtml(s) {
-  return String(s == null ? "" : s)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
-}
-
 /* ---------------- Global interactions ---------------- */
-function wireGlobal() {
+export function wireGlobal() {
   $("menuBtn").addEventListener("click", () => toggleSide());
   $("catBtn").addEventListener("click", () => toggleDrawer());
   $("searchBtn").addEventListener("click", openSearch);
@@ -17,11 +23,11 @@ function wireGlobal() {
   $("listBack").addEventListener("click", () => switchView("feed"));
   $("adminBack").addEventListener("click", () => switchView("feed"));
   const adminSaveBtn = $("adminSaveBtn");
-  if (adminSaveBtn) adminSaveBtn.addEventListener("click", () => { if (typeof saveAllAdminSettings === "function") saveAllAdminSettings(); });
+  if (adminSaveBtn) adminSaveBtn.addEventListener("click", () => { saveAllAdminSettings(); });
   const adminBodyEl = $("adminBody");
   if (adminBodyEl) {
-    adminBodyEl.addEventListener("input", () => { if (typeof markAdminDirty === "function") markAdminDirty(); });
-    adminBodyEl.addEventListener("change", () => { if (typeof markAdminDirty === "function") markAdminDirty(); });
+    adminBodyEl.addEventListener("input", () => { markAdminDirty(); });
+    adminBodyEl.addEventListener("change", () => { markAdminDirty(); });
   }
   window.addEventListener("beforeunload", (e) => {
     if (state.view === "admin" && state.adminDirty) {
@@ -169,11 +175,11 @@ function wireGlobal() {
   window.addEventListener("st:prefs", () => {
     applyMute();
     applyRate();
-    if (typeof applyLoop === "function") applyLoop();
+    applyLoop();
     syncCapsules();
     syncDebug();
-    if (typeof refreshTracksAll === "function") refreshTracksAll();
-    if (typeof applyLanguage === "function") applyLanguage();
+    refreshTracksAll();
+    applyLanguage();
     schedulePrefsPush();
   });
 
@@ -183,7 +189,7 @@ function wireGlobal() {
         const card = vid.closest(".card");
         const idx = card ? Number(card.dataset.index) : -1;
         const v = idx >= 0 ? state.videos[idx] : null;
-        if (v && typeof saveProgress === "function") saveProgress(vid, v, true);
+        if (v) saveProgress(vid, v, true);
       }
     });
   });
@@ -196,14 +202,8 @@ function wireGlobal() {
   });
 }
 
-function scrollBy(dir) {
-  const scroll = $("feedScroll");
-  const h = scroll.clientHeight || 1;
-  scroll.scrollTo({ top: (state.activeIndex + dir) * h, behavior: "smooth" });
-}
-
 /* ---------------- Splash screen ---------------- */
-function showSplash() {
+export function showSplash() {
   const el = $("splash");
   if (!el) return Promise.resolve();
   const brand = state.brand || {};
@@ -227,9 +227,9 @@ function showSplash() {
 }
 
 /* ---------------- Startup ---------------- */
-async function boot() {
+export async function boot() {
   wireGlobal();
-  if (typeof applyLanguage === "function") applyLanguage();
+  applyLanguage();
   startPresence();
   pingPresence();
   const d = await refreshMe();
@@ -247,7 +247,7 @@ async function boot() {
     state.likeSet = new Set((likes.videos || []).map((v) => v.id));
   } catch { /* ignore when signed out */ }
   renderSide();
-  if (typeof applyLanguage === "function") applyLanguage();
+  applyLanguage();
   if (STPrefs.get().immersive && !document.fullscreenElement) {
     // Fullscreen cannot be entered without a user gesture, so reset the stored switch.
     STPrefs.set({ immersive: false });
@@ -260,131 +260,14 @@ async function boot() {
 
 
 /* ---------------- Custom button / Markdown modal / presence ---------------- */
-function customButtonVisible() {
+export function customButtonVisible() {
   const c = state.customBtn;
   if (!c || !c.enabled) return false;
   if (c.admin_only) return !!(state.me && state.admin);
   return true;
 }
 
-function mdEscape(s) {
-  return String(s == null ? "" : s)
-    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
-}
-
-function mdSafeUrl(u) {
-  const v = String(u || "").trim();
-  if (/^https?:\/\//i.test(v) || /^mailto:/i.test(v) || v.startsWith("/")) return v;
-  return "";
-}
-
-function mdInline(text) {
-  let out = mdEscape(text);
-  out = out.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
-  out = out.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
-  out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>");
-  out = out.replace(/~~([^~]+)~~/g, "<s>$1</s>");
-  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label, url) => {
-    const safe = mdSafeUrl(url);
-    if (!safe) return label;
-    return `<a href="${mdEscape(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
-  });
-  return out;
-}
-
-function renderMarkdown(src) {
-  const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
-  let html = "";
-  let i = 0;
-  let para = [];
-  let listKind = "";
-  let listItems = [];
-
-  const flushPara = () => {
-    if (!para.length) return;
-    html += `<p>${para.map(mdInline).join("<br>")}</p>`;
-    para = [];
-  };
-  const flushList = () => {
-    if (!listItems.length) return;
-    html += `<${listKind}>${listItems.map((x) => `<li>${mdInline(x)}</li>`).join("")}</${listKind}>`;
-    listItems = [];
-    listKind = "";
-  };
-  const flushAll = () => { flushPara(); flushList(); };
-
-  while (i < lines.length) {
-    const line = lines[i];
-    const fence = line.match(/^\s*(```|~~~)\s*([A-Za-z0-9_+-]*)\s*$/);
-    if (fence) {
-      flushAll();
-      const closeRe = new RegExp("^\\s*" + fence[1] + "\\s*$");
-      i += 1;
-      const buf = [];
-      while (i < lines.length && !closeRe.test(lines[i])) { buf.push(lines[i]); i += 1; }
-      i += 1;
-      html += `<pre><code>${mdEscape(buf.join("\n"))}</code></pre>`;
-      continue;
-    }
-    if (/^\s*$/.test(line)) { flushAll(); i += 1; continue; }
-    const hr = line.match(/^\s*([-*_])(\s*\1){2,}\s*$/);
-    if (hr) { flushAll(); html += "<hr>"; i += 1; continue; }
-    const head = line.match(/^\s*(#{1,4})\s+(.*?)\s*#*\s*$/);
-    if (head) {
-      flushAll();
-      const lvl = Math.min(head[1].length + 1, 4);
-      html += `<h${lvl}>${mdInline(head[2])}</h${lvl}>`;
-      i += 1; continue;
-    }
-    const quote = line.match(/^\s*>\s?(.*)$/);
-    if (quote) {
-      flushAll();
-      const buf = [quote[1]];
-      i += 1;
-      while (i < lines.length) {
-        const q2 = lines[i].match(/^\s*>\s?(.*)$/);
-        if (!q2) break;
-        buf.push(q2[1]); i += 1;
-      }
-      html += `<blockquote>${buf.map(mdInline).join("<br>")}</blockquote>`;
-      continue;
-    }
-    const ul = line.match(/^\s*[-*+]\s+(.*)$/);
-    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
-    if (ul || ol) {
-      flushPara();
-      const kind = ul ? "ul" : "ol";
-      const text = (ul || ol)[1];
-      if (listKind && listKind !== kind) flushList();
-      listKind = kind;
-      listItems.push(text);
-      i += 1; continue;
-    }
-    flushList();
-    para.push(line.trim());
-    i += 1;
-  }
-  flushAll();
-  return html;
-}
-
-function openMarkdownModal(title, md) {
-  const modal = $("mdModal");
-  if (!modal) return;
-  const tEl = $("mdTitle");
-  const bEl = $("mdBody");
-  if (tEl) tEl.textContent = title || "";
-  if (bEl) bEl.innerHTML = renderMarkdown(md || "");
-  modal.hidden = false;
-}
-
-function closeMarkdownModal() {
-  const m = $("mdModal");
-  if (m) m.hidden = true;
-}
-
-function runCustomButton() {
+export function runCustomButton() {
   const c = state.customBtn;
   if (!c || !c.enabled) return;
   if (c.kind === "link") {
@@ -404,9 +287,9 @@ function runCustomButton() {
   }
 }
 
-let presenceTimer = null;
-let visitorSid = "";
-function presenceSid() {
+export let presenceTimer = null;
+export let visitorSid = "";
+export function presenceSid() {
   if (visitorSid) return visitorSid;
   try {
     const k = "st_sid";
@@ -421,7 +304,7 @@ function presenceSid() {
   }
   return visitorSid;
 }
-function pingPresence() {
+export function pingPresence() {
   // Every open page counts (signed-in users and anonymous visitors alike); the sid distinguishes
   // visitors behind the same address. The response also carries the "task in progress" notice.
   const sid = presenceSid();
@@ -432,13 +315,13 @@ function pingPresence() {
     })
     .catch(() => {});
 }
-function startPresence() {
+export function startPresence() {
   if (presenceTimer) return;
   presenceTimer = setInterval(pingPresence, 10000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pingPresence(); });
 }
-let automationTimer = null;
-function showAutomationNotice(_msg) {
+export let automationTimer = null;
+export function showAutomationNotice(_msg) {
   const el = $("automationBar");
   if (!el) return;
   el.textContent = t("自动化工作执行中，期间可能会带来卡顿");
@@ -453,5 +336,15 @@ if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   });
 }
+
+/* Explicit debug/test handle: tests/e2e*.mjs drive the UI through this object instead of relying
+   on accidental globals. Nothing in the app itself reads it. */
+globalThis.__st = Object.assign({}, coreNs, playerNs, listsNs, adminNs, assNs, i18nNs);
+
+/* Opt-in globals for the browser test harness: tests load "/?e2e=1" and then refer to state/api/…
+   directly. Production pages never take this branch, so no globals leak. */
+if (new URLSearchParams(location.search).has("e2e")) Object.assign(globalThis, globalThis.__st);
+
+Object.assign(hooks, { customButtonVisible, runCustomButton, pingPresence });
 
 boot();

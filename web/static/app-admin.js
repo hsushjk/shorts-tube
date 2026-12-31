@@ -1,13 +1,15 @@
-"use strict";
+/* Admin console: settings, libraries, logs, tasks, problems, users. */
+import { $, api, applyAnnouncement, escapeHtml, hooks, loadCats, refreshMe, renderMaint, renderMarkdown, renderSide, segHtml, state, toast, toggleSide } from "./app-core.js";
 
-let scanTimer = null;
-let scanStatus = null;
-const LOG_LEVEL_TEXT = { info: "info", warn: "warning", error: "error" };
-let logLevelFilter = "";
-let activityLevelFilter = "";
+
+export let scanTimer = null;
+export let scanStatus = null;
+export const LOG_LEVEL_TEXT = { info: "info", warn: "warning", error: "error" };
+export let logLevelFilter = "";
+export let activityLevelFilter = "";
 
 /* ---------------- Administration ---------------- */
-const ADM_TABS = [
+export const ADM_TABS = [
   ["overview", "概览"],
   ["libraries", "媒体库"],
   ["activity", "活动"],
@@ -18,23 +20,23 @@ const ADM_TABS = [
   ["server", "服务器"],
 ];
 
-let admPending = {};          // unsaved field overrides (key -> value)
-let adminNewLibs = [];        // inline "添加媒体库" boxes (each: {key, name, path, allowed})
-let libBoxSeq = 0;
+export let admPending = {};          // unsaved field overrides (key -> value)
+export let adminNewLibs = [];        // inline "添加媒体库" boxes (each: {key, name, path, allowed})
+export let libBoxSeq = 0;
 
-function admGet(key, fallback) {
+export function admGet(key, fallback) {
   if (Object.prototype.hasOwnProperty.call(admPending, key)) return admPending[key];
   return fallback;
 }
-function admSet(key, value) {
+export function admSet(key, value) {
   admPending[key] = value;
   markAdminDirty();
 }
-function markAdminDirty() {
+export function markAdminDirty() {
   state.adminDirty = true;
   updateAdminDirtyUI();
 }
-function updateAdminDirtyUI() {
+export function updateAdminDirtyUI() {
   const pill = $("adminUnsaved");
   if (pill) pill.hidden = !state.adminDirty;
   // Never re-enable the button while a save is in flight: the dirty watchers fire on
@@ -42,32 +44,32 @@ function updateAdminDirtyUI() {
   const btn = $("adminSaveBtn");
   if (btn) btn.disabled = !!state.adminSaving;
 }
-function updateAdminSaveVisibility(show) {
+export function updateAdminSaveVisibility(show) {
   const btn = $("adminSaveBtn");
   if (btn) btn.hidden = !show;
 }
 
-function resetAdminPending() {
+export function resetAdminPending() {
   admPending = {};
   adminNewLibs = [];
   state.adminDirty = false;
   updateAdminDirtyUI();
 }
 
-function stopScanPolling() {
+export function stopScanPolling() {
   clearTimeout(scanTimer);
   scanTimer = null;
 }
 
-async function openAdmin() {
+export async function openAdmin() {
   if (!state.admin) return;
   toggleSide(false);
-  switchView("admin");
+  hooks.switchView?.("admin");
   updateAdminSaveVisibility(true);
   await renderAdmin();
 }
 
-async function renderAdmin() {
+export async function renderAdmin() {
   const body = $("adminBody");
   if (!body) return;
   body.innerHTML = `<div class="empty-hint">加载中…</div>`;
@@ -87,7 +89,7 @@ async function renderAdmin() {
   }
 }
 
-function renderAdminBody(data) {
+export function renderAdminBody(data) {
   stopScanPolling();
   const body = $("adminBody");
   if (!body) return;
@@ -113,7 +115,7 @@ function renderAdminBody(data) {
   (R[tab] || R.overview)(pane, data);
 }
 
-function bindSeg(pane, pref, onChange) {
+export function bindSeg(pane, pref, onChange) {
   const btns = pane.querySelectorAll(`.seg button[data-pref="${pref}"]`);
   btns.forEach((b) => b.addEventListener("click", () => {
     btns.forEach((x) => x.classList.toggle("on", x === b));
@@ -121,12 +123,12 @@ function bindSeg(pane, pref, onChange) {
   }));
 }
 
-function segVal(pane, pref) {
+export function segVal(pane, pref) {
   return pane.querySelector(`.seg button[data-pref="${pref}"].on`)?.dataset.v;
 }
 
 /* Bind an input/select/textarea so its value is tracked in admPending (saved by the global Save). */
-function bindPendingField(el, key, opts = {}) {
+export function bindPendingField(el, key, opts = {}) {
   if (!el) return;
   const read = () => {
     if (opts.number) {
@@ -138,10 +140,10 @@ function bindPendingField(el, key, opts = {}) {
   el.addEventListener("input", () => admSet(key, read()));
   el.addEventListener("change", () => admSet(key, read()));
 }
-function bindPendingSeg(pane, pref, key, transform) {
+export function bindPendingSeg(pane, pref, key, transform) {
   bindSeg(pane, pref, (v) => admSet(key, transform ? transform(v) : v));
 }
-function bindPendingSwitch(id, key, onChange) {
+export function bindPendingSwitch(id, key, onChange) {
   const el = $(id);
   if (!el) return;
   el.addEventListener("click", () => {
@@ -154,7 +156,7 @@ function bindPendingSwitch(id, key, onChange) {
 }
 
 /* ---------------- Overview ---------------- */
-function renderAdmOverview(pane, data) {
+export function renderAdmOverview(pane, data) {
   const s = data.stats || {};
   const libs = data.libs.libraries || [];
   const users = data.users.users || [];
@@ -206,7 +208,7 @@ function renderAdmOverview(pane, data) {
 }
 
 /* ---------------- Task / logs helpers ---------------- */
-function taskProgressText(p) {
+export function taskProgressText(p) {
   const tr = (key) => (typeof window.t === "function" ? window.t(key) : key);
   if (!p) return tr("空闲");
   const parts = [];
@@ -217,7 +219,7 @@ function taskProgressText(p) {
   return parts.join(" · ");
 }
 
-function pipelineSummaryText(p, st) {
+export function pipelineSummaryText(p, st) {
   const tr = (key) => (typeof window.t === "function" ? window.t(key) : key);
   if (!p) return tr("空闲");
   if (p.running) {
@@ -231,7 +233,7 @@ function pipelineSummaryText(p, st) {
   return `${parts.join(" · ")} · ${taskProgressText(p)}`;
 }
 
-function renderPipelineStatus() {
+export function renderPipelineStatus() {
   const p = (scanStatus && scanStatus.pipeline) || null;
   const text = pipelineSummaryText(p, scanStatus);
   for (const id of ["pipelineInfo", "scanInfo", "libScanStatus", "pipelineLine", "taskProgress"]) {
@@ -241,13 +243,13 @@ function renderPipelineStatus() {
   renderLibraryLogs();
 }
 
-function logLineHtml(l, withWho) {
+export function logLineHtml(l, withWho) {
   const who = withWho && l.who ? `<span class="log-who">${escapeHtml(l.who)}</span>` : "";
   const lv = (LOG_LEVEL_TEXT[l.level] || l.level);
   return `<div class="task-log ${escapeHtml(l.level)}"><span class="log-ts">${escapeHtml(l.ts)}</span><span class="log-lv">${escapeHtml(lv)}</span>${who}<span class="log-msg">${escapeHtml(l.msg)}</span></div>`;
 }
 
-function renderLogList(boxId, logs, filter, onFilter) {
+export function renderLogList(boxId, logs, filter, onFilter) {
   const box = $(boxId);
   if (!box) return;
   const lvFilter = filter || "";
@@ -274,7 +276,7 @@ function renderLogList(boxId, logs, filter, onFilter) {
   box.scrollTop = atBottom ? box.scrollHeight : prevTop;
 }
 
-function renderLibraryLogs() {
+export function renderLibraryLogs() {
   if (!$("libLogBody") || !scanStatus) return;
   const logs = scanStatus.logs || [];
   renderLogList("libLogBody", logs, logLevelFilter, (lv) => { logLevelFilter = lv; renderLibraryLogs(); });
@@ -287,7 +289,7 @@ function renderLibraryLogs() {
   }
 }
 
-function renderTaskSummary(p, sum) {
+export function renderTaskSummary(p, sum) {
   const tr = (key) => (typeof window.t === "function" ? window.t(key) : key);
   const parts = [];
   parts.push(`${tr("任务完成")}：${taskProgressText(p)}`);
@@ -309,7 +311,7 @@ function renderTaskSummary(p, sum) {
   return lines.join("");
 }
 
-async function pollPipelineStatus() {
+export async function pollPipelineStatus() {
   if (!state.admin || state.view !== "admin") return;
   try {
     scanStatus = await api("/api/admin/scan/status");
@@ -321,13 +323,13 @@ async function pollPipelineStatus() {
   }
 }
 
-function startPipelinePolling() {
+export function startPipelinePolling() {
   stopScanPolling();
   pollPipelineStatus();
 }
 
 /* ---------------- Libraries ---------------- */
-function renderLibraryAddBox(box) {
+export function renderLibraryAddBox(box) {
   return `<div class="lib-form-box lib-add-box" data-box-key="${box.key}">
     <div class="lib-box-head">
       <span>添加媒体库</span>
@@ -339,7 +341,7 @@ function renderLibraryAddBox(box) {
   </div>`;
 }
 
-function renderAdmLibraries(pane, data) {
+export function renderAdmLibraries(pane, data) {
   const libs = data.libs.libraries || [];
   const editLibId = admGet("edit_lib_id", null);
   const editLib = editLibId ? libs.find((l) => l.id === editLibId) : null;
@@ -541,7 +543,7 @@ function renderAdmLibraries(pane, data) {
 }
 
 /* ---------------- Problems ---------------- */
-function renderAdmProblems(pane, _data) {
+export function renderAdmProblems(pane, _data) {
   const kinds = [["probe", "探测失败"], ["transcode", "转码失败"], ["missing", "文件缺失"], ["pending", "等待处理"]];
   pane.innerHTML = `
     <section class="adm-sec">
@@ -583,7 +585,7 @@ function renderAdmProblems(pane, _data) {
 }
 
 /* ---------------- Activity ---------------- */
-function renderAdmActivity(pane, _data) {
+export function renderAdmActivity(pane, _data) {
   pane.innerHTML = `
     <section class="adm-sec">
       <h3>活动</h3>
@@ -598,7 +600,7 @@ function renderAdmActivity(pane, _data) {
   loadActivity();
 }
 
-async function loadActivity() {
+export async function loadActivity() {
   const box = $("activityBody");
   if (!box) return;
   try {
@@ -611,7 +613,7 @@ async function loadActivity() {
 }
 
 /* ---------------- Users ---------------- */
-function renderAdmUsers(pane, data) {
+export function renderAdmUsers(pane, data) {
   const users = data.users.users || [];
   const rows = users.map((u) => {
     const self = state.me && u.id === state.me.id;
@@ -715,7 +717,7 @@ function renderAdmUsers(pane, data) {
 }
 
 /* ---------------- Announcement ---------------- */
-function renderAdmAnnouncement(pane, data) {
+export function renderAdmAnnouncement(pane, data) {
   pane.innerHTML = `
     <section class="adm-sec">
       <h3>公告</h3>
@@ -732,7 +734,7 @@ function renderAdmAnnouncement(pane, data) {
 }
 
 /* ---------------- Custom button ---------------- */
-function renderAdmCustom(pane, data) {
+export function renderAdmCustom(pane, data) {
   const c = data.settings.custom_button || { enabled: false, label: "", kind: "link", payload: "", admin_only: false };
   const kind = ["link", "markdown", "console"].includes(c.kind) ? c.kind : "link";
   const ph = {
@@ -788,11 +790,11 @@ function renderAdmCustom(pane, data) {
 }
 
 /* ---------------- Server ---------------- */
-function switchHtml(id, on) {
+export function switchHtml(id, on) {
   return `<button class="switch${on ? " on" : ""}" id="${id}" role="switch" aria-checked="${on}"><span class="switch-knob"></span></button>`;
 }
 
-function renderAdmServer(pane, data) {
+export function renderAdmServer(pane, data) {
   const s = data.stats || {};
   const branding = data.branding || {};
   const on = !!admGet("maintenance", state.maintenance);
@@ -949,7 +951,7 @@ function renderAdmServer(pane, data) {
 }
 
 /* ---------------- Global save (top-right button, covers every admin tab) ---------------- */
-async function saveAllAdminSettings() {
+export async function saveAllAdminSettings() {
   if (state.adminSaving) return;
   const data = state.adminData || {};
   const st = data.settings || {};
@@ -1132,3 +1134,6 @@ async function saveAllAdminSettings() {
     updateAdminDirtyUI();
   }
 }
+
+
+Object.assign(hooks, { openAdmin, stopScanPolling, updateAdminDirtyUI, updateAdminSaveVisibility });

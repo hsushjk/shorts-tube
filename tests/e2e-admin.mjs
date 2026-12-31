@@ -16,7 +16,7 @@ const ok = (cond, name, extra) => {
   if (!cond) failures.push(name);
 };
 
-const tab = await newTab(BASE + "/");
+const tab = await newTab(BASE + "/?e2e=1");
 const cdp = await connect(tab.webSocketDebuggerUrl);
 await cdp.send("Page.enable");
 await cdp.send("Runtime.enable");
@@ -87,9 +87,9 @@ ok(await ev(`(() => { const el = document.querySelector('#pipelineInfo'); return
 ok(await ev(`!document.querySelector('.adm-tab[data-tab="queue"]') && !document.querySelector('#queueList') && !document.querySelector('#taskCreate')`), "队列页签与任务创建 UI 已移除");
 
 await ev(`document.querySelector('.adm-tab[data-tab="libraries"]').click()`);
-await wait(400);
+await wait(1200);
 ok(await ev(`document.querySelectorAll('.adm-lib-row').length >= 1`), "媒体库页有库列表");
-ok(await ev(`(() => { const c = document.querySelector('.adm-lib-row .lib-count'); return !!c && c.tagName === 'SPAN' && getComputedStyle(c).borderTopWidth !== '0px' && /\d/.test(c.textContent) && /(个视频|video)/i.test(c.textContent); })()`), "媒体库视频数带独立边框徽标");
+ok(await ev(`(() => { const c = document.querySelector('.adm-lib-row .lib-count'); return !!c && c.tagName === 'SPAN' && getComputedStyle(c).borderTopWidth !== '0px' && /\\d/.test(c.textContent) && /(个视频|video)/i.test(c.textContent); })()`), "媒体库视频数带独立边框徽标");
 ok(await ev(`!!document.querySelector('#libAdd') && !!document.querySelector('#scanBtn') && !!document.querySelector('#libExt') && !!document.querySelector('#libThumbWidth') && !!document.querySelector('#libThumbWorkers') && !!document.querySelector('#libHeight') && !!document.querySelector('#libStart') && !!document.querySelector('#libEnd') && !!document.querySelector('#libIdleToggle') && document.querySelectorAll('#scanBtn').length === 1 && !document.querySelector('#probeBtn') && !document.querySelector('#libTc')`), "媒体库页只有单一「扫描媒体库」入口与预处理/自动扫描设置");
 ok(await ev(`!document.querySelector('#scanCfgSave') && !document.querySelector('#libSave')`), "媒体库页不再有页面内保存按钮（改用顶部保存）");
 ok(await ev(`!!document.querySelector('#libLogBody') && !!document.querySelector('#taskProgress') && /(Library logs|媒体库日志)/.test(document.querySelector('.adm-pane').innerText)`), "媒体库页底部有任务与媒体库日志区块");

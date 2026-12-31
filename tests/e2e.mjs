@@ -10,7 +10,7 @@ const ok = (cond, name, extra) => {
   if (!cond) failures.push(name);
 };
 
-const tab = await newTab(BASE + "/");
+const tab = await newTab(BASE + "/?e2e=1");
 const cdp = await connect(tab.webSocketDebuggerUrl);
 await cdp.send("Page.enable");
 await cdp.send("Runtime.enable");

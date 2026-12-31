@@ -1,10 +1,21 @@
-"use strict";
+/* Core: DOM/state/API access, layout rendering, shared text helpers.
+   No imports — everything else depends on this module. */
+import { applyLanguage, langs } from "./i18n.js";
 
-const $ = (id) => document.getElementById(id);
 
-const PAGE_SIZE = 24;
+/* Cross-layer hooks: higher modules register their entry points here at load time, so the
+   import graph stays acyclic (this module never imports its consumers). */
+export const hooks = {};
 
-const state = {
+/* UI preferences live in prefs.js, which is loaded as a classic script before first paint so the
+   stored theme applies without a flash. This is the single deliberate global bridge. */
+export const STPrefs = globalThis.STPrefs;
+
+export const $ = (id) => document.getElementById(id);
+
+export const PAGE_SIZE = 24;
+
+export const state = {
   me: null,
   brand: null,
   libraries: [],
@@ -46,10 +57,10 @@ const state = {
   landscapeFsCard: null,
 };
 
-let prefsPushTimer = null;
+export let prefsPushTimer = null;
 
 /* ---------------- Utilities ---------------- */
-async function api(path, opts = {}) {
+export async function api(path, opts = {}) {
   const res = await fetch(path, {
     credentials: "same-origin",
     headers: opts.body ? { "Content-Type": "application/json" } : undefined,
@@ -70,8 +81,8 @@ async function api(path, opts = {}) {
   return data;
 }
 
-let toastTimer = null;
-function toast(msg, ms = 2200) {
+export let toastTimer = null;
+export function toast(msg, ms = 2200) {
   const el = $("toast");
   el.textContent = msg;
   el.hidden = false;
@@ -79,30 +90,30 @@ function toast(msg, ms = 2200) {
   toastTimer = setTimeout(() => { el.hidden = true; }, ms);
 }
 
-function pad2(n) { return String(n).padStart(2, "0"); }
+export function pad2(n) { return String(n).padStart(2, "0"); }
 
-function fmtClock(sec) {
+export function fmtClock(sec) {
   if (!isFinite(sec) || sec < 0) sec = 0;
   const s = Math.floor(sec % 60);
   const m = Math.floor(sec / 60);
   return `${pad2(m)}:${pad2(s)}`;
 }
 
-function fmtDate(iso) {
+export function fmtDate(iso) {
   if (!iso) return "—";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "—";
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-function fmtDay(iso) {
+export function fmtDay(iso) {
   if (!iso) return "";
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
 }
 
-function dayLabel(iso) {
+export function dayLabel(iso) {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "更早";
   const now = new Date();
@@ -113,7 +124,7 @@ function dayLabel(iso) {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
 
-function greeting() {
+export function greeting() {
   const h = new Date().getHours();
   if (h >= 5 && h < 11) return "早上好";
   if (h >= 11 && h < 13) return "中午好";
@@ -122,7 +133,7 @@ function greeting() {
   return "晚安";
 }
 
-function applyBrand(brand) {
+export function applyBrand(brand) {
   if (!brand) return;
   state.brand = brand;
   if (brand.name) document.title = brand.name;
@@ -139,7 +150,7 @@ function applyBrand(brand) {
   if (man) man.href = "/manifest.webmanifest?v=" + encodeURIComponent(brand.version || "0");
 }
 
-const ICON = {
+export const ICON = {
   down: '<path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/>',
   heart: '<path d="M12 20S5 15.6 5 10.4A4.4 4.4 0 0 1 12 7.4a4.4 4.4 0 0 1 7 3C19 15.6 12 20 12 20z"/>',
   dm: '<path d="M4 5h16v10.5H9.5L4 19z"/><path d="M8 9h8M8 12h5"/>',
@@ -150,50 +161,50 @@ const ICON = {
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
 };
 
-function svg(path, cls = "") {
+export function svg(path, cls = "") {
   return `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${path}</svg>`;
 }
 
 /* ---------------- Sidebar ---------------- */
-function segHtml(pref, options, current) {
+export function segHtml(pref, options, current) {
   const items = options
     .map(([val, label]) => `<button data-pref="${pref}" data-v="${val}" class="${String(current) === String(val) ? "on" : ""}">${label}</button>`)
     .join("");
   return `<div class="seg">${items}</div>`;
 }
 
-function langLabel(code) {
+export function langLabel(code) {
   if (code === "zh") return "中文";
   if (code === "en") return "English";
   return "跟随系统";
 }
 
-function renderLangSheet() {
+export function renderLangSheet() {
   const list = $("langList");
   if (!list) return;
   const cur = STPrefs.get().lang;
-  const codes = ["system"].concat((window.STI18N && typeof STI18N.langs === "function") ? STI18N.langs() : ["zh", "en"]);
+  const codes = ["system"].concat(langs());
   list.innerHTML = codes.map((c) => `<button class="sheet-item${c === cur ? " on" : ""}" data-lang="${c}"><span>${escapeHtml(langLabel(c))}</span>${c === cur ? '<span class="tick">✓</span>' : ""}</button>`).join("");
   list.querySelectorAll(".sheet-item").forEach((b) => b.addEventListener("click", () => {
     STPrefs.set({ lang: b.dataset.lang });
-    if (typeof applyLanguage === "function") applyLanguage();
+    applyLanguage();
     closeLangSheet();
     renderSide();
   }));
 }
 
-function openLangSheet() {
+export function openLangSheet() {
   renderLangSheet();
   const el = $("langSheet");
   if (el) el.hidden = false;
 }
 
-function closeLangSheet() {
+export function closeLangSheet() {
   const el = $("langSheet");
   if (el) el.hidden = true;
 }
 
-function snapshotSideInputs(root) {
+export function snapshotSideInputs(root) {
   const active = document.activeElement;
   const values = [];
   root.querySelectorAll("input").forEach((el, i) => {
@@ -203,7 +214,7 @@ function snapshotSideInputs(root) {
   return { activeId: active && root.contains(active) ? active.id : "", values };
 }
 
-function restoreSideInputs(root, snap) {
+export function restoreSideInputs(root, snap) {
   if (!snap) return;
   root.querySelectorAll("input").forEach((el, i) => {
     const v = snap.values.find((x) => x.i === i) || (el.id && snap.values.find((x) => x.id === el.id));
@@ -221,7 +232,7 @@ function restoreSideInputs(root, snap) {
   } catch { /* not a text field */ }
 }
 
-function renderSide() {
+export function renderSide() {
   const p = STPrefs.get();
   const b = state.brand || {};
   const box = $("sideInner");
@@ -259,7 +270,7 @@ function renderSide() {
     <div class="side-sec"><label>沉浸模式</label>${segHtml("immersive", [["off", "关闭"], ["on", "开启"]], p.immersive ? "on" : "off")}</div>
     <div class="side-sec"><label>语言</label><button class="side-lang-btn" id="langBtn"><span>${escapeHtml(langLabel(p.lang))}</span>${svg('<path d="M6 9l6 6 6-6"/>', "caret")}</button></div>`;
 
-  const customHtml = customButtonVisible()
+  const customHtml = hooks.customButtonVisible?.()
     ? `<button class="btn-wide ghost" id="customBtn">${escapeHtml(state.customBtn.label)}</button>`
     : "";
   const adminHtml = state.admin
@@ -287,7 +298,7 @@ function renderSide() {
       if (brandClicks >= 5) {
         brandClicks = 0;
         state.debug = !state.debug;
-        syncDebug();
+        hooks.syncDebug?.();
         toast(state.debug ? "调试已开启" : "调试已关闭");
       }
     });
@@ -307,9 +318,9 @@ function renderSide() {
       else patch.theme = v;
       STPrefs.set(patch);
       b2.parentElement.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b2));
-      if (pref === "loop" && typeof applyLoop === "function") applyLoop();
-      if (pref === "immersive" && typeof applyImmersive === "function") {
-        applyImmersive(v === "on");
+      if (pref === "loop") hooks.applyLoop?.();
+      if (pref === "immersive") {
+        hooks.applyImmersive?.(v === "on");
         toast(v === "on" ? "已开启沉浸模式" : "已关闭沉浸模式");
       }
     });
@@ -320,16 +331,16 @@ function renderSide() {
 
   // History / likes
   box.querySelectorAll(".side-stats button").forEach((b2) => {
-    b2.addEventListener("click", () => openList(b2.dataset.go));
+    b2.addEventListener("click", () => hooks.openList?.(b2.dataset.go));
   });
 
   if (state.admin) {
     const ab = $("adminBtn");
-    if (ab) ab.addEventListener("click", openAdmin);
+    if (ab) ab.addEventListener("click", () => hooks.openAdmin?.());
   }
 
   const cb = $("customBtn");
-  if (cb) cb.addEventListener("click", runCustomButton);
+  if (cb) cb.addEventListener("click", () => hooks.runCustomButton?.());
 
   if (state.me) {
     const out = $("logoutBtn");
@@ -353,7 +364,7 @@ function renderSide() {
   }
 }
 
-async function refreshMe() {
+export async function refreshMe() {
   try {
     const d = await api("/api/me");
     state.me = d.user;
@@ -374,26 +385,26 @@ async function refreshMe() {
   } catch { return null; }
 }
 
-function schedulePrefsPush(delay = 350) {
+export function schedulePrefsPush(delay = 350) {
   if (!state.me) return;
   clearTimeout(prefsPushTimer);
   prefsPushTimer = setTimeout(pushPrefsNow, delay);
 }
 
-async function pushPrefsNow() {
+export async function pushPrefsNow() {
   if (!state.me) return;
   try {
     await api("/api/prefs", { method: "PUT", body: JSON.stringify(STPrefs.get()) });
   } catch { /* ignore */ }
 }
 
-function applyServerPrefs(d) {
+export function applyServerPrefs(d) {
   if (!state.me) return;
   if (STPrefs.hasSaved()) pushPrefsNow();
   else if (d && d.prefs && typeof d.prefs === "object") STPrefs.merge(d.prefs);
 }
 
-async function doAuth(mode) {
+export async function doAuth(mode) {
   const username = $("authUser").value.trim();
   const password = $("authPass").value;
   if (!username || !password) return toast("请输入用户名和密码");
@@ -406,8 +417,8 @@ async function doAuth(mode) {
       state.likeSet = new Set((likes.videos || []).map((v) => v.id));
     } catch { /* ignore */ }
     renderSide();
-    syncCapsules();
-    pingPresence();
+    hooks.syncCapsules?.();
+    hooks.pingPresence?.();
     if (state.maintenance && !state.admin) enterMaintenance();
     toast(mode === "login" ? "已登录" : "已注册");
   } catch (e) {
@@ -415,7 +426,7 @@ async function doAuth(mode) {
   }
 }
 
-async function changePasswordFlow() {
+export async function changePasswordFlow() {
   const oldPw = window.prompt("请输入原密码");
   if (oldPw === null) return;
   const newPw = window.prompt("请输入新密码（至少 6 位）");
@@ -428,7 +439,7 @@ async function changePasswordFlow() {
   }
 }
 
-async function doLogout() {
+export async function doLogout() {
   try { await api("/api/logout", { method: "POST" }); } catch { /* ignore */ }
   state.me = null;
   state.admin = false;
@@ -437,14 +448,14 @@ async function doLogout() {
   state.history = 0;
   const d = await refreshMe();
   if (state.view === "admin" || state.view === "maint" || (d && state.maintenance)) {
-    switchView(d && state.maintenance ? "maint" : "feed");
+    hooks.switchView?.(d && state.maintenance ? "maint" : "feed");
   }
   renderSide();
-  syncCapsules();
+  hooks.syncCapsules?.();
   toast("已退出登录");
 }
 
-function toggleSide(force) {
+export function toggleSide(force) {
   const open = force === undefined ? !state.sideOpen : force;
   state.sideOpen = open;
   $("app").classList.toggle("side-open", open);
@@ -453,15 +464,15 @@ function toggleSide(force) {
   // tab order and from screen readers while the drawer is closed.
   $("side").inert = !open;
   if (open) {
-    pauseAll();
+    hooks.pauseAll?.();
     refreshMe().then(renderSide);
   } else {
-    resumeActive();
+    hooks.resumeActive?.();
   }
 }
 
 /* ---------------- Announcement / maintenance ---------------- */
-function sanitizeHtml(html) {
+export function sanitizeHtml(html) {
   const ALLOWED = new Set(["BR","B","STRONG","I","EM","U","P","DIV","SPAN","A","UL","OL","LI","H1","H2","H3","H4","SMALL","CODE","PRE","BLOCKQUOTE"]);
   const DROP = new Set(["SCRIPT","STYLE","IFRAME","OBJECT","EMBED","LINK","META","BASE","FORM","INPUT","BUTTON","SVG"]);
   const tpl = document.createElement("template");
@@ -494,7 +505,7 @@ function sanitizeHtml(html) {
   return tpl.innerHTML;
 }
 
-function applyAnnouncement() {
+export function applyAnnouncement() {
   const el = $("annModal");
   if (!el) return;
   const text = (state.announcement || "").trim();
@@ -507,14 +518,14 @@ function applyAnnouncement() {
   el.hidden = false;
 }
 
-function closeAnnouncement() {
+export function closeAnnouncement() {
   const el = $("annModal");
   if (!el) return;
   try { sessionStorage.setItem("st_ann_seen", (state.announcement || "").trim()); } catch { /* ignore */ }
   el.hidden = true;
 }
 
-function renderMaint() {
+export function renderMaint() {
   const logo = $("maintLogo");
   const brand = $("maintBrand");
   const text = $("maintText");
@@ -526,15 +537,15 @@ function renderMaint() {
   if (login) login.hidden = true;
 }
 
-function enterMaintenance() {
+export function enterMaintenance() {
   if (state.admin && state.me) return;
-  pauseAll();
+  hooks.pauseAll?.();
   renderMaint();
-  switchView("maint");
+  hooks.switchView?.("maint");
   refreshMe().then(renderMaint).catch(() => {});
 }
 
-async function doMaintLogin() {
+export async function doMaintLogin() {
   const username = $("maintUser").value.trim();
   const password = $("maintPass").value;
   if (!username || !password) return toast("请输入用户名和密码");
@@ -545,11 +556,11 @@ async function doMaintLogin() {
     if (state.admin) {
       $("maintPass").value = "";
       renderSide();
-      pingPresence();
-      switchView("feed");
+      hooks.pingPresence?.();
+      hooks.switchView?.("feed");
       loadCats();
-      await loadFeed(true);
-      syncCapsules();
+      await hooks.loadFeed?.(true);
+      hooks.syncCapsules?.();
       toast("已以管理员身份登录");
     } else {
       toast("该账号没有管理权限");
@@ -560,7 +571,7 @@ async function doMaintLogin() {
 }
 
 /* ---------------- Library drawer ---------------- */
-async function loadCats() {
+export async function loadCats() {
   let data;
   try { data = await api("/api/libraries"); } catch { return; }
   const libs = (data && data.libraries) || [];
@@ -576,7 +587,7 @@ async function loadCats() {
   renderDrawer();
 }
 
-function renderDrawer() {
+export function renderDrawer() {
   const list = $("drawerList");
   const items = [{ path: "", name: "全部", total: state.allCount }].concat(state.cats);
   list.innerHTML = items
@@ -592,7 +603,7 @@ function renderDrawer() {
   });
 }
 
-function toggleDrawer(force) {
+export function toggleDrawer(force) {
   if (state.sideOpen) return;
   const open = force === undefined ? !state.drawerOpen : force;
   state.drawerOpen = open;
@@ -600,10 +611,149 @@ function toggleDrawer(force) {
   $("catBtn").setAttribute("aria-expanded", open ? "true" : "false");
 }
 
-function setCat(path, name) {
+export function setCat(path, name) {
   state.catPath = path || "";
   state.catName = name || "全部";
   $("catLabel").textContent = state.catName;
   toggleDrawer(false);
-  loadFeed(true).then(() => resumeActive());
+  hooks.loadFeed?.(true).then(() => hooks.resumeActive?.());
+}
+
+
+/* ---------------- Shared text / markdown / scroll helpers ---------------- */
+export function escapeHtml(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+export function mdEscape(s) {
+  return String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export function mdSafeUrl(u) {
+  const v = String(u || "").trim();
+  if (/^https?:\/\//i.test(v) || /^mailto:/i.test(v) || v.startsWith("/")) return v;
+  return "";
+}
+
+export function mdInline(text) {
+  let out = mdEscape(text);
+  out = out.replace(/`([^`]+)`/g, (_, c) => `<code>${c}</code>`);
+  out = out.replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+  out = out.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<i>$2</i>");
+  out = out.replace(/~~([^~]+)~~/g, "<s>$1</s>");
+  out = out.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, label, url) => {
+    const safe = mdSafeUrl(url);
+    if (!safe) return label;
+    return `<a href="${mdEscape(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  });
+  return out;
+}
+
+export function renderMarkdown(src) {
+  const lines = String(src || "").replace(/\r\n?/g, "\n").split("\n");
+  let html = "";
+  let i = 0;
+  let para = [];
+  let listKind = "";
+  let listItems = [];
+
+  const flushPara = () => {
+    if (!para.length) return;
+    html += `<p>${para.map(mdInline).join("<br>")}</p>`;
+    para = [];
+  };
+  const flushList = () => {
+    if (!listItems.length) return;
+    html += `<${listKind}>${listItems.map((x) => `<li>${mdInline(x)}</li>`).join("")}</${listKind}>`;
+    listItems = [];
+    listKind = "";
+  };
+  const flushAll = () => { flushPara(); flushList(); };
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const fence = line.match(/^\s*(```|~~~)\s*([A-Za-z0-9_+-]*)\s*$/);
+    if (fence) {
+      flushAll();
+      const closeRe = new RegExp("^\\s*" + fence[1] + "\\s*$");
+      i += 1;
+      const buf = [];
+      while (i < lines.length && !closeRe.test(lines[i])) { buf.push(lines[i]); i += 1; }
+      i += 1;
+      html += `<pre><code>${mdEscape(buf.join("\n"))}</code></pre>`;
+      continue;
+    }
+    if (/^\s*$/.test(line)) { flushAll(); i += 1; continue; }
+    const hr = line.match(/^\s*([-*_])(\s*\1){2,}\s*$/);
+    if (hr) { flushAll(); html += "<hr>"; i += 1; continue; }
+    const head = line.match(/^\s*(#{1,4})\s+(.*?)\s*#*\s*$/);
+    if (head) {
+      flushAll();
+      const lvl = Math.min(head[1].length + 1, 4);
+      html += `<h${lvl}>${mdInline(head[2])}</h${lvl}>`;
+      i += 1; continue;
+    }
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (quote) {
+      flushAll();
+      const buf = [quote[1]];
+      i += 1;
+      while (i < lines.length) {
+        const q2 = lines[i].match(/^\s*>\s?(.*)$/);
+        if (!q2) break;
+        buf.push(q2[1]); i += 1;
+      }
+      html += `<blockquote>${buf.map(mdInline).join("<br>")}</blockquote>`;
+      continue;
+    }
+    const ul = line.match(/^\s*[-*+]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+[.)]\s+(.*)$/);
+    if (ul || ol) {
+      flushPara();
+      const kind = ul ? "ul" : "ol";
+      const text = (ul || ol)[1];
+      if (listKind && listKind !== kind) flushList();
+      listKind = kind;
+      listItems.push(text);
+      i += 1; continue;
+    }
+    flushList();
+    para.push(line.trim());
+    i += 1;
+  }
+  flushAll();
+  return html;
+}
+
+export function openMarkdownModal(title, md) {
+  const modal = $("mdModal");
+  if (!modal) return;
+  const tEl = $("mdTitle");
+  const bEl = $("mdBody");
+  if (tEl) tEl.textContent = title || "";
+  if (bEl) bEl.innerHTML = renderMarkdown(md || "");
+  modal.hidden = false;
+}
+
+export function closeMarkdownModal() {
+  const m = $("mdModal");
+  if (m) m.hidden = true;
+}
+
+export function scrollBy(dir) {
+  const scroll = $("feedScroll");
+  const h = scroll.clientHeight || 1;
+  scroll.scrollTo({ top: (state.activeIndex + dir) * h, behavior: "smooth" });
+}
+
+export function refreshSideNums() {
+  const nums = document.querySelectorAll(".side-stats .n");
+  if (nums.length === 2) {
+    nums[0].textContent = String(state.history);
+    nums[1].textContent = String(state.likes);
+  }
 }
