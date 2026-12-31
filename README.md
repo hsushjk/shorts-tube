@@ -258,13 +258,6 @@ sqlite3 data/shorts-tube.db ".backup data/backup.db"
 
 恢复时放回 `data/` 与 `config.toml` 并挂载媒体路径；若有隐藏中的待处理条目，点一次「扫描媒体库」或等空闲自动扫描即可继续完成转码与封面。
 
-部署请用 `scripts/deploy.sh`：它先做数据库与 `web/` 的成对备份，再安装二进制、重启并做健康检查，最后按 `KEEP`（默认 5）删除最旧的备份，避免 `data/` 每部署一次就多涨几十 MB。
-
-```bash
-DRY_RUN=1 scripts/deploy.sh        # 先看会做什么
-KEEP=10 scripts/deploy.sh          # 正式部署并保留 10 份备份
-```
-
 ## 已知限制
 
 - 浏览器兼容性依赖原生 `<video>`：发布前会强制转码为 H.264/AAC，无法转码的文件保持隐藏并计入失败数。
