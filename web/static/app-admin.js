@@ -21,6 +21,13 @@ export const ADM_TABS = [
   ["server", "服务器"],
 ];
 
+// Re-render from the cached admin payload on a language switch: labels and server messages are
+// built with t()/tpl() at render time, so only a re-render can put them back into Chinese.
+// Unsaved edits survive because the render functions read admPending / adminNewLibs.
+window.addEventListener("st:lang", () => {
+  if (state.view === "admin" && state.adminData) renderAdminBody(state.adminData);
+});
+
 export let admPending = {};          // unsaved field overrides (key -> value)
 export let adminNewLibs = [];        // inline "添加媒体库" boxes (each: {key, name, path, allowed})
 export let libBoxSeq = 0;
@@ -210,7 +217,7 @@ export function renderAdmOverview(pane, data) {
 
 /* ---------------- Task / logs helpers ---------------- */
 export function taskProgressText(p) {
-  const tr = (key) => (typeof window.t === "function" ? window.t(key) : key);
+  const tr = (key) => t(key);
   if (!p) return tr("空闲");
   const parts = [];
   parts.push(`${tr("扫描")} ${p.scan_done || 0}/${p.scan_total || 0}`);
@@ -221,7 +228,7 @@ export function taskProgressText(p) {
 }
 
 export function pipelineSummaryText(p, st) {
-  const tr = (key) => (typeof window.t === "function" ? window.t(key) : key);
+  const tr = (key) => t(key);
   if (!p) return tr("空闲");
   if (p.running) {
     const status = p.message_key ? tpl(p.message_key, p.message_args, p.message) : (p.message || tr("运行中"));
@@ -293,7 +300,7 @@ export function renderLibraryLogs() {
 }
 
 export function renderTaskSummary(p, sum) {
-  const tr = (key) => (typeof window.t === "function" ? window.t(key) : key);
+  const tr = (key) => t(key);
   const parts = [];
   parts.push(`${tr("任务完成")}：${taskProgressText(p)}`);
   if (p.added || p.updated || p.removed) {

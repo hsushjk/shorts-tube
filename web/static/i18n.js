@@ -2,7 +2,6 @@
 const DICT = {
   en: {
     /* Common */
-    "全部": "All",
     "搜索": "Search",
     "返回": "Back",
     "关闭": "Off",
@@ -132,7 +131,6 @@ const DICT = {
     "数据目录": "Data directory",
     "配置文件": "Config file",
     "封面生成": "Cover generation",
-    "读取中…": "Loading…",
     "待转码": "To transcode",
     "待生成封面": "Pending covers",
     "缩略图宽度": "Thumbnail width",
@@ -141,11 +139,7 @@ const DICT = {
     "封面宽度（像素），范围 120-1920；高度按比例。": "Cover width in pixels (120-1920); height scales proportionally.",
     "即使没有扫到文件也标记缺失（确认磁盘已挂载时使用）。": "Mark entries missing even when nothing was found (use when the disk is known to be mounted).",
     "重置全部封面状态并清除失败标记后重新生成。": "Reset all cover states, clear failure markers, and regenerate.",
-    "低于该清晰度的视频保持原样，不会被放大。": "Videos below this quality stay unchanged and are not upscaled.",
-    "另存副本写入同目录的 .transcoded.mp4 并保留原文件；覆盖会删除或替换原文件。": "Keep a copy writes a .transcoded.mp4 next to the source and keeps the original; Replace original deletes or replaces it.",
-    "服务器时间；开始晚于结束表示跨夜，例如 23:00 至 06:00。": "Server local time; a start later than the end wraps past midnight, e.g. 23:00 to 06:00.",
     "任务已创建": "Task created",
-    "移除": "Remove",
     "全部": "All",
     "读取中…": "Loading…",
     "扫描状态": "Scan status",
@@ -155,7 +149,6 @@ const DICT = {
     "未保存": "Unsaved",
     "有未保存的更改，确定离开管理页面吗？": "Unsaved changes. Leave the admin page anyway?",
     "有未保存的更改，确定离开？": "Unsaved changes. Leave anyway?",
-    "添加媒体库": "Add library",
     "媒体库已添加，可点击「扫描媒体库」建立索引": "Library added; click Scan library to build its index",
     "已保存": "Saved",
     "字幕": "Subtitles",
@@ -179,7 +172,6 @@ const DICT = {
     "副标题": "Tagline",
     "显示在侧栏品牌名称下方，可留空。": "Shown below the brand name in the sidebar; may be left empty.",
     "至少保留一个扩展名": "Keep at least one extension",
-    "转码高度需在 144-2160 之间": "Transcode height must be between 144 and 2160",
     "扩展名不合法（最多 50 个，每个不超过 10 个字符）": "Invalid extension list (at most 50 entries, each up to 10 characters)",
     "副标题过长（最多 120 字）": "Tagline is too long (max 120 characters)",
     "重试失败，请稍后再试": "Retry failed, please try again later",
@@ -200,10 +192,8 @@ const DICT = {
     "配置信息": "Configuration",
 
     /* Admin - libraries */
-    "扫描媒体库": "Scan library",
 "重新探测编码": "Rescan codecs",
 "扫描中": "Scanning",
-"编码": "codecs",
     "添加媒体库": "Add library",
     "还没有媒体库。": "No libraries yet.",
     "名称和路径不能为空": "Name and path are required",
@@ -301,9 +291,6 @@ const DICT = {
 
     "任务": "Tasks",
     "任务日志上限": "Task log limit",
-    "当前任务": "Current task",
-    "自动扫描": "Auto scan",
-    "手动扫描": "Manual scan",
     "任务完成": "Task finished",
     "扫描": "Scan",
     "编码": "Probe",
@@ -312,9 +299,7 @@ const DICT = {
     "媒体库日志": "Library logs",
     "活动": "Activity",
     "暂无记录。": "No records yet.",
-    "自动扫描": "Auto scan",
                       "日志条数需在 1-5000 之间": "Log limit must be between 1 and 5000",
-    "正在扫描中，请稍候": "A scan is already running, please wait",
     "自动化工作执行中，期间可能会带来卡顿": "Automation is running and may cause lag while it works",
     "扫描媒体库": "Scan library",
     "已开始扫描媒体库": "Library scan started",
@@ -337,7 +322,6 @@ const DICT = {
     "自动扫描时段": "Auto-scan window",
     "服务器时间；开始晚于结束表示跨夜。仅当该时段内无人在线（不包括管理页）时，才自动执行。": "Server time; a start later than the end wraps over midnight. Runs automatically only inside this window while nobody (admin page excluded) is online.",
     "转码高度需在 144-2160 之间": "Transcode height must be between 144 and 2160",
-    "启动失败": "Failed to start",
     "缩略图并发数需在 1-8 之间": "Thumbnail workers must be between 1 and 8",
     /* Admin - server / scan */
     "保存到 config.toml，重启服务后生效。": "Saved to config.toml; takes effect after restart.",
@@ -493,13 +477,39 @@ const KEYS_EN = {
   "act.server.stop": "Stopped service",
 };
 
+/**
+ * The single English lookup path used by every caller.
+ *
+ * Two catalogues exist on purpose, not by accident:
+ *   - `KEYS_EN` is for text the server sends as a semantic key + args (logs, activity, pipeline);
+ *   - `DICT.en` is for UI copy that predates keys and uses the Chinese string as its key.
+ * `lookupEn` consults both in one place, then the dynamic `RULES`. Nothing else may read the
+ * dictionaries directly — add new entries to the right catalogue and call `t()` / `tpl()`.
+ */
+function lookupEn(key, fallback) {
+  const probe = key || fallback || "";
+  for (const dict of [KEYS_EN, DICT.en || {}]) {
+    if (probe && Object.prototype.hasOwnProperty.call(dict, probe)) return dict[probe];
+  }
+  if (fallback && key && fallback !== key) {
+    for (const dict of [KEYS_EN, DICT.en || {}]) {
+      if (Object.prototype.hasOwnProperty.call(dict, fallback)) return dict[fallback];
+    }
+  }
+  for (const [re, fn] of RULES) {
+    const m = probe.match(re);
+    if (m) return fn(m);
+  }
+  return null;
+}
+
 /** Renders a server message: prefers the English catalogue, falls back to the server text. */
 export function tpl(key, args, fallback) {
   const text = fallback || key || "";
   if (!key) return text;
-  const en = KEYS_EN[key];
-  if (en === undefined || currentLang() === "zh") return text;
-  let out = en;
+  if (currentLang() === "zh") return text;
+  let out = lookupEn(key, fallback);
+  if (out == null) return text;
   (args || []).forEach((a, i) => { out = out.split("{" + i + "}").join(String(a)); });
   return out;
 }
@@ -547,15 +557,7 @@ export function langs() {
 export function t(zh, vars) {
   let out = zh;
   if (currentLang() !== "zh") {
-    const dict = DICT.en || {};
-    if (Object.prototype.hasOwnProperty.call(dict, zh)) {
-      out = dict[zh];
-    } else {
-      for (const [re, fn] of RULES) {
-        const m = zh.match(re);
-        if (m) { out = fn(m); break; }
-      }
-    }
+    out = lookupEn(zh, null) ?? zh;
   }
   if (vars) {
     for (const k of Object.keys(vars)) {
@@ -578,13 +580,7 @@ const SKIP_SEL = ".md-body, .ann-body, .ov-ann, pre, code, .res-title, .card-tit
 
 function translateStr(text) {
   if (!CJK.test(text)) return text;
-  const dict = DICT.en || {};
-  if (Object.prototype.hasOwnProperty.call(dict, text)) return dict[text];
-  for (const [re, fn] of RULES) {
-    const m = text.match(re);
-    if (m) return fn(m);
-  }
-  return text;
+  return lookupEn(text, null) ?? text;
 }
 
 function skipNode(node) {
@@ -679,6 +675,11 @@ export function applyLanguage() {
   if (!document.body) return;
   ensureObserver();
   walkAll(document.body, translateAny);
+  // The DOM walker can only restore text nodes it has seen in their original language. Text
+  // rendered by JavaScript while another language was active (server log lines, status rows)
+  // has no Chinese original to restore, so views that own such data re-render themselves on
+  // this event instead of relying on the walker.
+  window.dispatchEvent(new CustomEvent("st:lang", { detail: { lang } }));
 }
 
 window.STI18N = { t, tpl, applyLanguage, resolveLang, currentLang, langs: () => available.slice() };

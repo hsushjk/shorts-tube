@@ -220,6 +220,14 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/admin/restart", post(api_admin_restart))
         .route("/api/admin/shutdown", post(api_admin_shutdown))
         .route("/api/admin/custom-button", put(api_admin_custom_button_put))
+        // Global API guard rails. Order matters: these wrap every route, so streaming routes are
+        // exempted inside the limiter rather than relying on layer order.
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(tower_http::timeout::TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            Duration::from_secs(30),
+        ))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), global_rate_mw))
         .layer(axum::middleware::from_fn(static_cache_mw))
         .layer(axum::middleware::from_fn_with_state(state.clone(), maintenance_mw))
         .layer(axum::middleware::from_fn_with_state(state.clone(), admin_guard_mw))
@@ -540,6 +548,36 @@ fn rate_allow(st: &AppState, key: &str, max: usize, window_secs: i64) -> bool {
     }
     entry.push(now);
     true
+}
+
+/// Coarse per-IP limit for the whole API: 600 requests/minute per address.
+///
+/// Media routes are exempt on purpose: one feed page legitimately opens dozens of posters, and a
+/// video player issues range requests on every seek — throttling those would look like a broken
+/// player, not like protection.
+async fn global_rate_mw(
+    State(st): State<Arc<AppState>>,
+    req: AxRequest,
+    next: axum::middleware::Next,
+) -> Response {
+    let path = req.uri().path();
+    let exempt = path.starts_with("/api/video/")
+        || path.starts_with("/api/poster/")
+        || path.starts_with("/api/ass/")
+        || path.starts_with("/api/sub/")
+        || path == "/healthz";
+    if path.starts_with("/api/") && !exempt {
+        let addr = req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|c| c.0)
+            .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
+        let key = format!("g:{}", client_ip(&st, req.headers(), addr));
+        if !rate_allow(&st, &key, 600, 60) {
+            return too_many_requests();
+        }
+    }
+    next.run(req).await
 }
 
 fn too_many_requests() -> Response {

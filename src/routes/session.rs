@@ -154,7 +154,10 @@ pub(super) async fn api_login(
     if !rate_allow(&st, &format!("login:{}", client_ip(&st, &h, addr)), 10, 60) {
         return too_many_requests();
     }
-    match auth::login(&st.db, &req.username, &req.password) {
+    // Argon2 verification costs ~50-100ms of CPU; run it (and the DB lookup) off the async workers.
+    let username = req.username.clone();
+    let password = req.password.clone();
+    match st.db_blocking(move |db| auth::login(db, &username, &password)).await {
         Ok((user, token)) => {
             st.activity.info_k(&user.username, "act.login", Vec::new(), "登录");
             (
@@ -191,7 +194,9 @@ pub(super) async fn api_register(
     if !open && st.db.user_count().unwrap_or(1) > 0 {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "当前未开放注册" }))).into_response();
     }
-    match auth::register(&st.db, &req.username, &req.password) {
+    let username = req.username.clone();
+    let password = req.password.clone();
+    match st.db_blocking(move |db| auth::register(db, &username, &password)).await {
         Ok((user, token)) => {
             st.activity.info_k(&user.username, "act.register", Vec::new(), "注册并登录");
             (

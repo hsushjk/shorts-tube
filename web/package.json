@@ -1,0 +1,11 @@
+{
+  "name": "shortstube-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "lint": "eslint static"
+  },
+  "devDependencies": {
+    "eslint": "^9.39.1"
+  }
+}

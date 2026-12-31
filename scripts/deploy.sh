@@ -19,6 +19,14 @@ KEEP=${KEEP:-5}
 DRY_RUN=${DRY_RUN:-0}
 SUPERVISOR_CONF=${SUPERVISOR_CONF:-/www/server/supervisor/supervisor.conf}
 PROGRAM=${PROGRAM:-shorts-tube:shorts-tube_00}
+# supervisorctl is often installed outside PATH on this host (mdserver-web bundle).
+SUPERVISORCTL=${SUPERVISORCTL:-$(command -v supervisorctl || true)}
+if [[ -z $SUPERVISORCTL ]]; then
+  for c in /www/server/mdserver-web/bin/supervisorctl /usr/local/bin/supervisorctl /usr/bin/supervisorctl; do
+    [[ -x $c ]] && { SUPERVISORCTL=$c; break; }
+  done
+fi
+[[ -x ${SUPERVISORCTL:-} ]] || { echo "找不到 supervisorctl，请用 SUPERVISORCTL=/path/to/supervisorctl 指定"; exit 1; }
 HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:8800/healthz}
 
 [[ -f target/release/shortstube ]] || { echo "缺少 target/release/shortstube，先 cargo build --release"; exit 1; }
@@ -43,7 +51,7 @@ run rsync -a --delete "$REPO/web/" "$TARGET/web/"
 run mv "$TARGET/shortstube.new" "$TARGET/shortstube"
 
 echo "== 4/5 重启服务"
-run supervisorctl -c "$SUPERVISOR_CONF" restart "$PROGRAM"
+run "$SUPERVISORCTL" -c "$SUPERVISOR_CONF" restart "$PROGRAM"
 
 echo "== 5/5 健康检查"
 if [[ $DRY_RUN == 1 ]]; then

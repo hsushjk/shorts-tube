@@ -3,13 +3,19 @@ use super::*;
 
 pub(super) async fn api_libraries(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
     let user = current_user(&st, &h);
-    let libs = st
-        .visible_libraries(user.as_ref())
+    let visible = st.visible_libraries(user.as_ref());
+    let ids: Vec<String> = visible.iter().map(|l| l.id.clone()).collect();
+    // One blocking hop for the whole list: media_count is a real COUNT(*) per library.
+    let counts = st.db_blocking(move |db| {
+        ids.iter().map(|id| db.media_count(id)).collect::<anyhow::Result<Vec<_>>>()
+    }).await.unwrap_or_default();
+    let libs = visible
         .iter()
-        .map(|l| json!({
+        .enumerate()
+        .map(|(i, l)| json!({
             "id": l.id,
             "name": l.name,
-            "videos": st.db.media_count(&l.id).unwrap_or(0),
+            "videos": counts.get(i).copied().unwrap_or(0),
             "root_exists": StdPath::new(&l.path).exists(),
         }))
         .collect::<Vec<_>>();
@@ -138,7 +144,7 @@ pub(super) async fn api_folders(State(st): State<Arc<AppState>>, h: HeaderMap) -
     let user = current_user(&st, &h);
     let cfg = st.config();
     let allowed: Vec<String> = st.visible_libraries(user.as_ref()).iter().map(|l| l.id.clone()).collect();
-    let counts = match st.db.folder_counts(&allowed) {
+    let counts = match st.db_blocking(move |db| db.folder_counts(&allowed)).await {
         Ok(r) => r,
         Err(e) => return internal_error(e),
     };
@@ -209,7 +215,9 @@ pub(super) async fn api_category(State(st): State<Arc<AppState>>, h: HeaderMap, 
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
     }
     // An empty string denotes the library root (direct files); otherwise match the subtree.
-    match st.db.feed_page(&allowed, Some(q.folder.as_str()), seed, limit, offset) {
+    let folder = q.folder.clone();
+    let result = st.db_blocking(move |db| db.feed_page(&allowed, Some(folder.as_str()), seed, limit, offset)).await;
+    match result {
         Ok(rows) => {
             let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
             fill_progress(&st, user.as_ref(), &mut page);
@@ -236,9 +244,14 @@ pub(super) async fn api_likes(State(st): State<Arc<AppState>>, h: HeaderMap, Api
     if offset > MAX_OFFSET {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
     }
-    let total = st.db.liked_count(user.id, &allowed).unwrap_or(0);
-    match st.db.liked_media_page(user.id, &allowed, limit, offset) {
-        Ok(rows) => {
+    let uid = user.id;
+    let result = st.db_blocking(move |db| {
+        let total = db.liked_count(uid, &allowed)?;
+        let rows = db.liked_media_page(uid, &allowed, limit, offset)?;
+        Ok((total, rows))
+    }).await;
+    match result {
+        Ok((total, rows)) => {
             let mut videos: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
             fill_progress(&st, Some(&user), &mut videos);
             Json(json!({ "videos": videos, "total": total, "limit": limit, "offset": offset })).into_response()
@@ -264,9 +277,14 @@ pub(super) async fn api_history(State(st): State<Arc<AppState>>, h: HeaderMap, A
     if offset > MAX_OFFSET {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
     }
-    let total = st.db.view_count(user.id, &allowed).unwrap_or(0);
-    match st.db.viewed_media_page(user.id, &allowed, limit, offset) {
-        Ok(rows) => {
+    let uid = user.id;
+    let result = st.db_blocking(move |db| {
+        let total = db.view_count(uid, &allowed)?;
+        let rows = db.viewed_media_page(uid, &allowed, limit, offset)?;
+        Ok((total, rows))
+    }).await;
+    match result {
+        Ok((total, rows)) => {
             let mut dtos: Vec<VideoDto> = rows
                 .into_iter()
                 .map(|(v, ts)| {
@@ -314,12 +332,15 @@ pub(super) async fn api_likes_delete(
         .iter()
         .map(|l| l.id.clone())
         .collect();
-    match st.db.delete_likes(user.id, &req.ids) {
-        Ok(n) => Json(json!({
-            "deleted": n,
-            "likes": st.db.liked_count(user.id, &allowed).unwrap_or(0)
-        }))
-        .into_response(),
+    let uid = user.id;
+    let ids = req.ids.clone();
+    let result = st.db_blocking(move |db| {
+        let deleted = db.delete_likes(uid, &ids)?;
+        let likes = db.liked_count(uid, &allowed)?;
+        Ok((deleted, likes))
+    }).await;
+    match result {
+        Ok((deleted, likes)) => Json(json!({ "deleted": deleted, "likes": likes })).into_response(),
         Err(e) => internal_error(e),
     }
 }
@@ -335,7 +356,9 @@ pub(super) async fn api_history_delete(
     if !valid_delete_ids(&req) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "请求参数不合法" }))).into_response();
     }
-    match st.db.delete_views(user.id, &req.ids) {
+    let uid = user.id;
+    let ids = req.ids.clone();
+    match st.db_blocking(move |db| db.delete_views(uid, &ids)).await {
         Ok(n) => Json(json!({ "deleted": n })).into_response(),
         Err(e) => internal_error(e),
     }
@@ -363,7 +386,8 @@ pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
     let Some(user) = current_user(&st, &h) else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
-    let Ok(Some(media)) = st.db.get_media(req.media_id) else {
+    let mid = req.media_id;
+    let Some(media) = st.db_blocking(move |db| db.get_media(mid)).await.ok().flatten() else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
     // Likes are only allowed on videos from visible libraries.
@@ -371,7 +395,9 @@ pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
     if !visible.contains(&media.library_id) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "无权访问" }))).into_response();
     }
-    match st.db.toggle_like(user.id, req.media_id) {
+    let uid = user.id;
+    let mid = req.media_id;
+    match st.db_blocking(move |db| db.toggle_like(uid, mid)).await {
         Ok(liked) => {
             let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
             if liked {
@@ -393,16 +419,20 @@ pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
             .iter()
             .map(|l| l.id.clone())
             .collect();
-        if let Ok(Some(media)) = st.db.get_media(req.media_id) {
+        let mid = req.media_id;
+        if let Ok(Some(media)) = st.db_blocking(move |db| db.get_media(mid)).await {
             if visible.iter().any(|id| id == &media.library_id) {
-                let _ = st.db.record_view(user.id, req.media_id);
+                let uid = user.id;
+                let mid = req.media_id;
+                let _ = st.db_blocking(move |db| db.record_view(uid, mid)).await;
                 let title = media.file_name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&media.file_name);
                 st.activity.info_k(&user.username, "act.play", vec![title.to_string()], format!("播放视频「{}」", title));
             }
         }
     } else {
         // Anonymous visitors watching a video are part of the activity feed too.
-        if let Ok(Some(media)) = st.db.get_media(req.media_id) {
+        let mid = req.media_id;
+        if let Ok(Some(media)) = st.db_blocking(move |db| db.get_media(mid)).await {
             let visible: Vec<String> = st
                 .visible_libraries(None)
                 .iter()
@@ -418,6 +448,6 @@ pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
 }
 
 pub(super) async fn api_announcement(State(st): State<Arc<AppState>>) -> Response {
-    let text = st.db.get_setting("announcement").ok().flatten().unwrap_or_default();
+    let text = st.db_blocking(|db| db.get_setting("announcement")).await.ok().flatten().unwrap_or_default();
     Json(json!({ "text": text })).into_response()
 }

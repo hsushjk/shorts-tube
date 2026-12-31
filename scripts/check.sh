@@ -14,6 +14,13 @@ rm -rf "$tmp"
 if [ -f tests/e2e.mjs ]; then node --check tests/e2e.mjs; fi
 echo "JS OK"
 
+echo "== eslint web/static =="
+if [ ! -d web/node_modules ]; then
+  (cd web && npm ci --silent --no-audit --no-fund)
+fi
+(cd web && npx --no-install eslint static)
+echo "eslint OK"
+
 echo "== cargo test =="
 cargo test --release
 

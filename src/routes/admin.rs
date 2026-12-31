@@ -188,13 +188,19 @@ pub(super) async fn api_admin_scan_status(State(st): State<Arc<AppState>>, h: He
     if let Err(r) = require_admin(&st, &h) {
         return r;
     }
-    let (pending, failed) = st.db.transcode_counts().unwrap_or((0, 0));
+    let (pending, failed, published) = st
+        .db_blocking(|db| {
+            let tc = db.transcode_counts()?;
+            Ok((tc.0, tc.1, db.media_count_all()?))
+        })
+        .await
+        .unwrap_or((0, 0, 0));
     let (logs, summary) = st.logs.filtered(None);
     Json(json!({
         "pipeline": st.pipeline.snapshot(),
         "transcode_pending": pending,
         "transcode_failed": failed,
-        "published": st.db.media_count_all().unwrap_or(0),
+        "published": published,
         "logs": logs,
         "log_summary": summary,
         "log_limit": st.logs.lines.limit(),
@@ -208,17 +214,24 @@ pub(super) async fn api_admin_libraries(State(st): State<Arc<AppState>>, h: Head
         return r;
     }
     let cfg = st.config();
+    let ids: Vec<String> = cfg.libraries.iter().map(|l| l.id.clone()).collect();
+    let stats = st.db_blocking(move |db| {
+        ids.iter()
+            .map(|id| Ok((db.media_count(id)?, db.last_scan(id)?)))
+            .collect::<anyhow::Result<Vec<_>>>()
+    }).await.unwrap_or_default();
     let libs: Vec<_> = cfg
         .libraries
         .iter()
-        .map(|l| {
-            let last = st.db.last_scan(&l.id).ok().flatten();
+        .enumerate()
+        .map(|(i, l)| {
+            let (videos, last) = stats.get(i).cloned().unwrap_or((0, None));
             json!({
                 "id": l.id,
                 "name": l.name,
                 "path": l.path,
                 "allowed_users": l.allowed_users,
-                "videos": st.db.media_count(&l.id).unwrap_or(0),
+                "videos": videos,
                 "root_exists": StdPath::new(&l.path).exists(),
                 "last_scan": last,
             })
@@ -340,9 +353,19 @@ pub(super) async fn api_admin_library_update(
         // Every row still points at the OLD root; leaving them behind would show dead entries in
         // the feed (open -> 404) until the next scan happened to mark them missing. Drop the index
         // and generated files now; the new root is re-indexed on the next scan.
-        let rows = st.db.library_media_paths(&id).unwrap_or_default();
-        if let Err(e) = st.db.delete_library_media(&id) {
-            tracing::error!("清理媒体库 {id} 的旧索引失败: {e}");
+        let lib_id = id.clone();
+        let (rows, deleted) = st
+            .db_blocking(move |db| {
+                let rows = db.library_media_paths(&lib_id)?;
+                let n = db.delete_library_media(&lib_id)?;
+                Ok((rows, Some(n)))
+            })
+            .await
+            .unwrap_or_else(|e| {
+                tracing::error!("清理媒体库 {id} 的旧索引失败: {e}");
+                (Vec::new(), None)
+            });
+        if deleted.is_none() {
             return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "路径已更新，但旧索引清理失败，请重新扫描" }))).into_response();
         }
         let data_dir = st.data_dir.clone();
@@ -365,7 +388,8 @@ pub(super) async fn api_admin_library_delete(
     let Some(root) = cfg.libraries.iter().find(|l| l.id == id).map(|l| l.path.clone()) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "媒体库不存在" }))).into_response();
     };
-    let rows = st.db.library_media_paths(&id).unwrap_or_default();
+    let lib_id = id.clone();
+    let rows = st.db_blocking(move |db| db.library_media_paths(&lib_id)).await.unwrap_or_default();
     let before = cfg.libraries.len();
     cfg.libraries.retain(|l| l.id != id);
     if cfg.libraries.len() == before {
@@ -374,7 +398,8 @@ pub(super) async fn api_admin_library_delete(
     if let Err(e) = persist_config(&st, &cfg) {
         return config_fail(e);
     }
-    let removed = match st.db.delete_library_media(&id) {
+    let lib_id = id.clone();
+    let removed = match st.db_blocking(move |db| db.delete_library_media(&lib_id)).await {
         Ok(n) => n,
         Err(e) => {
             tracing::error!("删除媒体库 {id} 的索引失败: {e}");
@@ -755,12 +780,13 @@ pub(super) async fn api_admin_problems(State(st): State<Arc<AppState>>, h: Heade
     let kind = q.kind.clone().unwrap_or_else(|| "probe".into());
     let limit = q.limit.unwrap_or(50).clamp(1, 500);
     let offset = q.offset.unwrap_or(0).max(0);
-    let counts = match st.db.problem_counts() {
-        Ok(c) => c,
-        Err(e) => return internal_error(e),
-    };
-    let items = match st.db.problem_rows(&kind, limit, offset) {
-        Ok(rows) => rows,
+    let k = kind.clone();
+    let (counts, items) = match st.db_blocking(move |db| {
+        let counts = db.problem_counts()?;
+        let rows = db.problem_rows(&k, limit, offset)?;
+        Ok((counts, rows))
+    }).await {
+        Ok(v) => v,
         Err(e) => return internal_error(e),
     };
     let cfg = st.config();
@@ -813,21 +839,33 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
         return r;
     }
     let cfg = st.config();
+    let ids: Vec<String> = cfg.libraries.iter().map(|l| l.id.clone()).collect();
+    let (stats, user_total, transcode_pending, transcode_failed, pending_pipeline) = st
+        .db_blocking(move |db| {
+            let mut stats = Vec::new();
+            for id in &ids {
+                stats.push((db.media_count(id)?, db.last_scan(id)?));
+            }
+            let tc = db.transcode_counts()?;
+            Ok((stats, db.user_count()?, tc.0, tc.1, db.pending_pipeline_count()?))
+        })
+        .await
+        .unwrap_or_default();
     let libs: Vec<_> = cfg
         .libraries
         .iter()
-        .map(|l| {
+        .enumerate()
+        .map(|(i, l)| {
+            let (videos, last) = stats.get(i).cloned().unwrap_or((0, None));
             json!({
                 "id": l.id,
                 "name": l.name,
-                "videos": st.db.media_count(&l.id).unwrap_or(0),
-                "last_scan": st.db.last_scan(&l.id).ok().flatten(),
+                "videos": videos,
+                "last_scan": last,
             })
         })
         .collect();
-    let video_total: i64 = cfg.libraries.iter().map(|l| st.db.media_count(&l.id).unwrap_or(0)).sum();
-    let user_total = st.db.user_count().unwrap_or(0);
-    let (transcode_pending, transcode_failed) = st.db.transcode_counts().unwrap_or((0, 0));
+    let video_total: i64 = stats.iter().map(|(c, _)| *c).sum();
     Json(json!({
         "libraries": libs,
         "pipeline": st.pipeline.snapshot(),
@@ -840,7 +878,7 @@ pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMa
         "user_total": user_total,
         "transcode_pending": transcode_pending,
         "transcode_failed": transcode_failed,
-        "pending_pipeline": st.db.pending_pipeline_count().unwrap_or(0),
+        "pending_pipeline": pending_pipeline,
         "online": online_count(&st),
     }))
         .into_response()

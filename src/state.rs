@@ -34,6 +34,22 @@ pub struct AppState {
 impl AppState {
     pub fn config(&self) -> Arc<Config> { Arc::clone(&self.cfg.read().unwrap()) }
 
+    /// Runs a database closure on the blocking pool.
+    ///
+    /// `Db::acquire()` waits on a condition variable, so calling it directly from a handler stalls
+    /// an async worker whenever the pool is exhausted. Every query that can touch many rows or
+    /// take a write lock must go through this helper; only trivial single-row reads may stay inline.
+    pub async fn db_blocking<T, F>(&self, f: F) -> anyhow::Result<T>
+    where
+        F: FnOnce(&Db) -> anyhow::Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || f(&db))
+            .await
+            .map_err(|e| anyhow::anyhow!("数据库任务失败：{e}"))?
+    }
+
     pub fn library(&self, id: &str) -> Option<Library> {
         self.config().libraries.iter().find(|l| l.id == id).cloned()
     }
