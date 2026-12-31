@@ -32,12 +32,12 @@
 > 配置文件首次启动时自动生成，其余设置都在网页端完成。
 
 ```bash
-tar -xzf shorts-tube-v1.0.0-linux-x86_64.tar.gz
-cd shorts-tube-v1.0.0
+tar -xzf shorts-tube-v1.1.0-linux-x86_64.tar.gz
+cd shorts-tube-v1.1.0
 ./shortstube
 ```
 
-发布包按平台区分：`linux-x86_64`、`linux-i686`、`linux-aarch64`、`linux-armv7`；包内目录名统一为 `shorts-tube-v1.0.0`。
+发布包按平台区分：`linux-x86_64`、`linux-i686`、`linux-aarch64`、`linux-armv7`；包内目录名统一为 `shorts-tube-v1.1.0`。
 
 打开 `http://<主机ip>:7879`，注册第一个账号（自动成为管理员），然后在侧栏「管理服务器 → 媒体库」添加媒体目录，点「扫描媒体库」即可。默认监听 `0.0.0.0:7879`。
 
