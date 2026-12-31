@@ -245,7 +245,8 @@ impl Config {
             m.remove("transcode_end");
             m.remove("ass_enabled");
         }
-        if self.logging.enabled
+        if doc.get("logging").is_some()
+            || self.logging.enabled
             || self.logging.dir != default_log_dir()
             || self.logging.max_file_bytes != default_log_max_bytes()
             || self.logging.max_files != default_log_max_files()
@@ -381,5 +382,49 @@ impl Config {
     pub fn accepted_ext(&self, ext: &str) -> bool {
         let e = ext.to_ascii_lowercase();
         self.media.extensions.iter().any(|x| x.eq_ignore_ascii_case(&e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logging_section_roundtrips_enabled_and_disabled() {
+        let p = std::env::temp_dir().join(format!("shortstube-cfg-{}.toml", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        std::fs::write(&p, "[server]\nhost = \"0.0.0.0\"\nport = 1234\ndata_dir = \"data\"\n").unwrap();
+        let mut cfg = Config::load(&p).unwrap();
+        assert!(!cfg.logging.enabled);
+        cfg.logging.enabled = true;
+        cfg.save(&p).unwrap();
+        let loaded = Config::load(&p).unwrap();
+        assert!(loaded.logging.enabled, "enabled must persist");
+        // Turning it back off must be written even though [logging] now has non-default keys.
+        let mut cfg2 = loaded;
+        cfg2.logging.enabled = false;
+        cfg2.save(&p).unwrap();
+        let raw = std::fs::read_to_string(&p).unwrap();
+        assert!(raw.contains("enabled = false"), "disabled flag must be written back: {raw}");
+        // Existing keys not managed by logging are untouched.
+        assert!(raw.contains("data_dir = \"data\""));
+        let _ = std::fs::remove_file(&p);
+    }
+
+    #[test]
+    fn logging_validation_rejects_bad_dir_and_limits() {
+        let mut cfg = Config::default();
+        cfg.logging.dir = "../escape".into();
+        assert!(cfg.validate().is_err());
+        cfg.logging.dir = "/etc".into();
+        assert!(cfg.validate().is_err());
+        cfg.logging.dir = "logs".into();
+        cfg.logging.max_file_bytes = 100;
+        assert!(cfg.validate().is_err());
+        cfg.logging.max_file_bytes = default_log_max_bytes();
+        cfg.logging.max_files = 100;
+        assert!(cfg.validate().is_err());
+        cfg.logging.max_files = 5;
+        assert!(cfg.validate().is_ok());
     }
 }
