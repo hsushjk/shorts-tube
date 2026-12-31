@@ -216,19 +216,11 @@ async fn main() -> Result<()> {
     )
     .with_graceful_shutdown(shutdown_signal());
 
-    // A long video Range stream can hold the graceful shutdown open for hours, which would
-    // skip the WAL checkpoint and log flush below (systemd ends up SIGKILLing us). Give
-    // in-flight streams a bounded grace period, then force the exit the same way supervisord
-    // would.
-    tokio::select! {
-        res = server => res?,
-        _ = tokio::time::sleep(std::time::Duration::from_secs(15)) => {
-            tracing::info!("停机宽限期（15 秒）结束，仍有连接未结束，强制退出");
-        }
-    }
-
-    // The HTTP server is done accepting new work; stop the background pipeline so the
-    // ffmpeg child does not outlive us, then flush the WAL.
+    // On SIGTERM/SIGINT, stop background work immediately and exit rather than waiting for
+    // in-flight video Range streams to finish: a client watching a long clip can hold a
+    // connection open for hours, and a slow exit makes a supervisor restart loop (or skips
+    // the WAL checkpoint when the supervisor sends SIGKILL).
+    server.await?;
     tracing::info!("HTTP 服务已停止，正在停止后台任务…");
     routes::stop_pipeline_for_shutdown(&state).await;
     state.file_log.flush();
