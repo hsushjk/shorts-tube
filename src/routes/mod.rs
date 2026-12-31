@@ -196,6 +196,7 @@ pub fn app(state: Arc<AppState>) -> Router {
         .route("/api/admin/logs", get(api_admin_logs).delete(api_admin_logs_clear))
         .route("/api/admin/activity", get(api_admin_activity).delete(api_admin_activity_clear))
         .route("/api/admin/log-limit", put(api_admin_log_limit))
+        .route("/api/admin/logging", put(api_admin_logging_put))
         .route("/api/admin/libraries", get(api_admin_libraries).post(api_admin_library_add))
         .route("/api/admin/libraries/{id}", put(api_admin_library_update).delete(api_admin_library_delete))
         .route("/api/admin/users/create", post(api_admin_user_create))
@@ -271,7 +272,7 @@ async fn admin_guard_mw(
 ) -> Response {
     if req.uri().path().starts_with("/api/admin/") {
         let h = req.headers().clone();
-        if let Err(r) = require_admin(&st, &h) {
+        if let Err(r) = require_admin(&st, &h).await {
             return r;
         }
     }
@@ -334,7 +335,7 @@ async fn maintenance_mw(
     if path == "/api/me" || path == "/api/login" || path == "/api/logout" || path == "/api/presence" || path == "/api/pipeline" {
         return next.run(req).await;
     }
-    if let Some(u) = current_user(&st, req.headers()) {
+    if let Some(u) = current_user(&st, req.headers()).await {
         if auth::is_admin(&u) {
             return next.run(req).await;
         }
@@ -386,13 +387,17 @@ pub(super) fn internal_error(err: impl std::fmt::Display) -> Response {
         .into_response()
 }
 
-fn current_user(st: &AppState, h: &HeaderMap) -> Option<User> {
-    let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok());
+async fn current_user(st: &AppState, h: &HeaderMap) -> Option<User> {
+    let cookie = h.get(header::COOKIE).and_then(|v| v.to_str().ok()).map(|s| s.to_string());
     let bearer = h
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "));
-    auth::resolve_user(&st.db, cookie, bearer)
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(|s| s.to_string());
+    st.db_blocking(move |db| Ok(auth::resolve_user(db, cookie.as_deref(), bearer.as_deref())))
+        .await
+        .ok()
+        .flatten()
 }
 
 fn session_cookie(token: &str) -> String {
@@ -520,34 +525,7 @@ async fn index(State(st): State<Arc<AppState>>) -> Response {
 
 /// Simple in-memory per-key sliding window limiter: allows max attempts per window.
 fn rate_allow(st: &AppState, key: &str, max: usize, window_secs: i64) -> bool {
-    let now = chrono::Utc::now().timestamp();
-    // A poisoned lock must not disable the limiter: the data is a plain counter map.
-    let mut map = st.rate.lock().unwrap_or_else(|e| e.into_inner());
-    // Lazy cleanup: drop expired entries when the map grows beyond the cap. If it is still over the
-    // cap, evict the least recently used entries instead of clearing everything (clearing would let
-    // an attacker reset the limiter by filling the map with unique keys).
-    if map.len() > 2048 {
-        map.retain(|_, v| v.iter().any(|t| now - *t <= window_secs));
-        while map.len() > 2048 && !map.contains_key(key) {
-            let oldest = map
-                .iter()
-                .min_by_key(|(_, v)| v.iter().copied().max().unwrap_or(0))
-                .map(|(k, _)| k.clone());
-            match oldest {
-                Some(k) => {
-                    map.remove(&k);
-                }
-                None => break,
-            }
-        }
-    }
-    let entry = map.entry(key.to_string()).or_default();
-    entry.retain(|t| now - *t < window_secs);
-    if entry.len() >= max {
-        return false;
-    }
-    entry.push(now);
-    true
+    st.rate.allow(key, max, window_secs, chrono::Utc::now().timestamp())
 }
 
 /// Coarse per-IP limit for the whole API: 600 requests/minute per address.
@@ -584,8 +562,8 @@ fn too_many_requests() -> Response {
     (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": "请求过于频繁，请稍后再试" }))).into_response()
 }
 
-fn require_admin(st: &AppState, h: &HeaderMap) -> Result<User, Response> {
-    match current_user(st, h) {
+async fn require_admin(st: &AppState, h: &HeaderMap) -> Result<User, Response> {
+    match current_user(st, h).await {
         Some(u) if auth::is_admin(&u) => Ok(u),
         Some(_) => Err((StatusCode::FORBIDDEN, Json(json!({ "error": "需要管理员权限" }))).into_response()),
         None => Err((StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response()),

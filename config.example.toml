@@ -73,3 +73,14 @@ idle_scan_enabled = true
 # midnight. Ignored when idle_scan_enabled is false.
 idle_scan_start = "02:00"
 idle_scan_end = "06:00"
+
+# Optional on-disk logs. Default false: pipeline logs and the activity feed stay in memory only
+# (bounded ring buffers). When true, every record is appended as one JSON line to
+# <data_dir>/<dir>/pipeline.log and activity.log by a background writer thread, rotating at
+# max_file_bytes and keeping max_files files per kind (current + backups). Also editable from
+# the admin page (Server -> 日志落盘), takes effect immediately.
+[logging]
+enabled = false
+dir = "logs"
+max_file_bytes = 2097152
+max_files = 5

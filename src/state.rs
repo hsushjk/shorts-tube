@@ -14,16 +14,18 @@ pub struct AppState {
     pub db: Db,
     /// Mandatory pre-processing pipeline (scan -> probe -> transcode -> cover -> publish).
     pub pipeline: Arc<PipelineState>,
-    /// In-memory pipeline log (ring buffer, never written to disk).
+    /// Pipeline log (bounded ring buffer; also written to disk only when `[logging] enabled`).
     pub logs: Arc<PipelineLogs>,
-    /// In-memory activity feed (logins, playback, admin actions; never written to disk).
+    /// Activity feed (bounded ring buffer; also written to disk only when `[logging] enabled`).
     pub activity: Arc<ActivityLog>,
+    /// Optional asynchronous log file writer shared by both logs above.
+    pub file_log: Arc<crate::logs::FileLog>,
     pub data_dir: PathBuf,
     pub web_dir: PathBuf,
     /// Online heartbeats: presence key -> last heartbeat (Unix seconds). In-memory only.
     pub presence: Mutex<HashMap<String, i64>>,
-    /// Login/registration rate limits: key -> attempt timestamps in the current window. In-memory only.
-    pub rate: Mutex<HashMap<String, Vec<i64>>>,
+    /// Login/registration/global rate limits. In-memory only.
+    pub rate: crate::rate_limit::RateLimiter,
     /// Thumbnails being extracted on demand: media ids (prevents duplicate ffmpeg work).
     pub thumb_inflight: Mutex<HashSet<i64>>,
     /// Global cap on concurrent on-demand cover extraction: a feed page can otherwise start one

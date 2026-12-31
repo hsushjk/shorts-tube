@@ -2,7 +2,7 @@ use super::*;
 
 
 pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let announcement = st.db.get_setting("announcement").ok().flatten().unwrap_or_default();
@@ -29,6 +29,11 @@ pub(super) async fn api_admin_settings(State(st): State<Arc<AppState>>, h: Heade
         "idle_scan_start": cfg.media.idle_scan_start,
         "idle_scan_end": cfg.media.idle_scan_end,
         "idle_scan_enabled": cfg.media.idle_scan_enabled,
+        "log_file_enabled": cfg.logging.enabled,
+        "log_file_dir": cfg.logging.dir,
+        "log_file_max_mb": cfg.logging.max_file_bytes / (1024 * 1024),
+        "log_file_max_files": cfg.logging.max_files,
+        "log_file_dropped": st.file_log.dropped(),
         "log_limit": st.logs.lines.limit(),
         "activity_limit": st.activity.lines.limit(),
         "transcode_pending": pending,
@@ -50,7 +55,7 @@ pub(super) async fn api_admin_announcement(
     h: HeaderMap,
     ApiJson(req): ApiJson<AnnouncementReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let text = req.text.unwrap_or_default();
@@ -72,7 +77,7 @@ pub(super) async fn api_admin_maintenance(
     h: HeaderMap,
     ApiJson(req): ApiJson<MaintenanceReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     if let Err(e) = st.db.set_setting("maintenance", if req.on { "1" } else { "0" }) {
@@ -101,7 +106,7 @@ pub(super) async fn api_admin_registration_put(
     h: HeaderMap,
     ApiJson(req): ApiJson<RegistrationReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let v = if req.open { "1" } else { "0" };
@@ -121,7 +126,7 @@ pub(super) async fn api_admin_splash_put(
     h: HeaderMap,
     ApiJson(req): ApiJson<SplashReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let v = if req.on { "1" } else { "0" };
@@ -141,7 +146,7 @@ pub(super) async fn api_admin_user_delete(
     h: HeaderMap,
     ApiJson(req): ApiJson<UserIdReq>,
 ) -> Response {
-    let me = match require_admin(&st, &h) {
+    let me = match require_admin(&st, &h).await {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -166,15 +171,15 @@ pub(super) async fn api_admin_user_delete(
 /// Manual trigger: the single "扫描媒体库" button starts the whole pipeline
 /// (scan -> probe -> transcode if needed -> cover -> publish).
 pub(super) async fn api_admin_scan(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let started = crate::pipeline::spawn(Arc::clone(&st), false);
     if started {
-        admin_activity_k(&st, &h, "act.scan.trigger", Vec::new(), "手动触发「扫描媒体库」");
+        admin_activity_k(&st, &h, "act.scan.trigger", Vec::new(), "手动触发「扫描媒体库」").await;
     } else {
         st.activity.warn_k(
-            current_user(&st, &h).map(|u| u.username).unwrap_or_else(|| "管理员".into()).as_str(),
+            current_user(&st, &h).await.map(|u| u.username).unwrap_or_else(|| "管理员".into()).as_str(),
             "act.scan.dup",
             Vec::new(),
             "重复点击「扫描媒体库」：已在运行中",
@@ -185,7 +190,7 @@ pub(super) async fn api_admin_scan(State(st): State<Arc<AppState>>, h: HeaderMap
 
 /// Progress snapshot for the admin page (polled while scanning).
 pub(super) async fn api_admin_scan_status(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let (pending, failed, published) = st
@@ -210,7 +215,7 @@ pub(super) async fn api_admin_scan_status(State(st): State<Arc<AppState>>, h: He
 }
 
 pub(super) async fn api_admin_libraries(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let cfg = st.config();
@@ -287,7 +292,7 @@ pub(super) async fn api_admin_library_add(
     h: HeaderMap,
     ApiJson(req): ApiJson<LibraryReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let name = req.name.trim().to_string();
@@ -309,7 +314,7 @@ pub(super) async fn api_admin_library_add(
     if let Err(e) = persist_config(&st, &cfg) {
         return config_fail(e);
     }
-    admin_activity_k(&st, &h, "act.lib.add", vec![name.clone()], format!("添加媒体库「{}」", name));
+    admin_activity_k(&st, &h, "act.lib.add", vec![name.clone()], format!("添加媒体库「{}」", name)).await;
     Json(json!({ "ok": true, "id": id })).into_response()
 }
 
@@ -319,7 +324,7 @@ pub(super) async fn api_admin_library_update(
     AxPath(id): AxPath<String>,
     ApiJson(req): ApiJson<LibraryReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let name = req.name.trim().to_string();
@@ -371,7 +376,7 @@ pub(super) async fn api_admin_library_update(
         let data_dir = st.data_dir.clone();
         tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &old_path, &rows)).await.ok();
     }
-    admin_activity_k(&st, &h, "act.lib.update", vec![id.clone()], format!("更新媒体库「{}」", id));
+    admin_activity_k(&st, &h, "act.lib.update", vec![id.clone()], format!("更新媒体库「{}」", id)).await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -380,7 +385,7 @@ pub(super) async fn api_admin_library_delete(
     h: HeaderMap,
     AxPath(id): AxPath<String>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     stop_pipeline(&st).await;
@@ -410,7 +415,7 @@ pub(super) async fn api_admin_library_delete(
     // are left behind (the previous code looked in a `data/transcode/` directory that is not used).
     let data_dir = st.data_dir.clone();
     tokio::task::spawn_blocking(move || cleanup_media_files(&data_dir, &root, &rows)).await.ok();
-    admin_activity_k(&st, &h, "act.lib.delete", vec![id.clone()], format!("删除媒体库「{}」", id));
+    admin_activity_k(&st, &h, "act.lib.delete", vec![id.clone()], format!("删除媒体库「{}」", id)).await;
     Json(json!({ "ok": true, "removed": removed })).into_response()
 }
 
@@ -444,7 +449,7 @@ pub(super) async fn api_admin_user_create(
     h: HeaderMap,
     ApiJson(req): ApiJson<CreateUserReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let username = req.username.trim().to_string();
@@ -468,7 +473,7 @@ pub(super) async fn api_admin_user_create(
     };
     match st.db.create_user(&username, &hash, role) {
         Ok(id) => {
-            admin_activity_k(&st, &h, "act.user.create", vec![username.clone()], format!("创建成员「{}」", username));
+            admin_activity_k(&st, &h, "act.user.create", vec![username.clone()], format!("创建成员「{}」", username)).await;
             Json(json!({ "ok": true, "id": id })).into_response()
         }
         Err(e) => internal_error(e),
@@ -486,7 +491,7 @@ pub(super) async fn api_admin_user_password(
     h: HeaderMap,
     ApiJson(req): ApiJson<PasswordReq>,
 ) -> Response {
-    let me = match require_admin(&st, &h) {
+    let me = match require_admin(&st, &h).await {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -506,7 +511,7 @@ pub(super) async fn api_admin_user_password(
     if req.id != me.id {
         let _ = st.db.delete_user_sessions(req.id);
     }
-    admin_activity_k(&st, &h, "act.user.reset", vec![req.id.to_string()], format!("重置成员密码（用户 {}）", req.id));
+    admin_activity_k(&st, &h, "act.user.reset", vec![req.id.to_string()], format!("重置成员密码（用户 {}）", req.id)).await;
     Json(json!({ "ok": true })).into_response()
 }
 
@@ -539,7 +544,7 @@ pub(super) async fn api_admin_server_put(
     h: HeaderMap,
     ApiJson(req): ApiJson<ServerReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let host = req.host.trim().to_string();
@@ -634,16 +639,63 @@ pub(super) async fn api_admin_server_put(
     if let Err(e) = persist_config(&st, &cfg) {
         return config_fail(e);
     }
-    admin_activity_k(&st, &h, "act.settings.save", Vec::new(), "修改服务器/媒体设置");
+    admin_activity_k(&st, &h, "act.settings.save", Vec::new(), "修改服务器/媒体设置").await;
     let _ = reindex;
     Json(json!({ "ok": true, "restart_required": restart_required })).into_response()
 }
 
-pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+#[derive(Deserialize)]
+pub(super) struct LoggingReq {
+    enabled: bool,
+    #[serde(default)]
+    dir: Option<String>,
+    #[serde(default)]
+    max_file_bytes: Option<u64>,
+    #[serde(default)]
+    max_files: Option<usize>,
+}
+
+/// Enables/disables writing logs to disk and updates rotation limits. Effective immediately.
+pub(super) async fn api_admin_logging_put(
+    State(st): State<Arc<AppState>>,
+    h: HeaderMap,
+    ApiJson(req): ApiJson<LoggingReq>,
+) -> Response {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
-    admin_activity_k(&st, &h, "act.server.restart", Vec::new(), "重启服务");
+    let mut cfg = (*st.config()).clone();
+    cfg.logging.enabled = req.enabled;
+    if let Some(d) = req.dir {
+        cfg.logging.dir = d.trim().to_string();
+    }
+    if let Some(b) = req.max_file_bytes {
+        cfg.logging.max_file_bytes = b;
+    }
+    if let Some(n) = req.max_files {
+        cfg.logging.max_files = n;
+    }
+    if let Err(e) = persist_config(&st, &cfg) {
+        return config_fail(e);
+    }
+    let opts = st.config().logging.file_options();
+    st.file_log.reconfigure(opts);
+    admin_activity_k(
+        &st,
+        &h,
+        if req.enabled { "act.logging.enable" } else { "act.logging.disable" },
+        Vec::new(),
+        if req.enabled { "开启日志落盘" } else { "关闭日志落盘" },
+    )
+    .await;
+    Json(json!({ "ok": true, "log_file_enabled": cfg.logging.enabled })).into_response()
+}
+
+pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
+    if let Err(r) = require_admin(&st, &h).await {
+        return r;
+    }
+    admin_activity_k(&st, &h, "act.server.restart", Vec::new(), "重启服务").await;
     let exe = std::env::current_exe();
     let cfg = std::fs::canonicalize(&st.cfg_path).unwrap_or_else(|_| st.cfg_path.clone());
     std::thread::spawn(move || {
@@ -664,10 +716,10 @@ pub(super) async fn api_admin_restart(State(st): State<Arc<AppState>>, h: Header
 }
 
 pub(super) async fn api_admin_shutdown(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
-    admin_activity_k(&st, &h, "act.server.stop", Vec::new(), "关闭服务");
+    admin_activity_k(&st, &h, "act.server.stop", Vec::new(), "关闭服务").await;
     // SIGTERM so the graceful-shutdown path runs (WAL checkpoint, pipeline stop)
     // rather than signalling a group and killing ffmpeg children abruptly.
     std::thread::spawn(|| {
@@ -679,7 +731,7 @@ pub(super) async fn api_admin_shutdown(State(st): State<Arc<AppState>>, h: Heade
 }
 
 pub(super) async fn api_admin_users(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     match st.db.list_users() {
@@ -695,7 +747,7 @@ pub(super) struct RoleReq {
 }
 
 pub(super) async fn api_admin_set_role(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJson(req): ApiJson<RoleReq>) -> Response {
-    let me = match require_admin(&st, &h) {
+    let me = match require_admin(&st, &h).await {
         Ok(u) => u,
         Err(r) => return r,
     };
@@ -710,7 +762,7 @@ pub(super) async fn api_admin_set_role(State(st): State<Arc<AppState>>, h: Heade
     }
     match st.db.set_user_role(req.id, &req.role) {
         Ok(_) => {
-            admin_activity_k(&st, &h, "act.user.role", vec![req.id.to_string(), req.role.clone()], format!("修改成员角色（用户 {} → {}）", req.id, req.role));
+            admin_activity_k(&st, &h, "act.user.role", vec![req.id.to_string(), req.role.clone()], format!("修改成员角色（用户 {} → {}）", req.id, req.role)).await;
             Json(json!({ "ok": true })).into_response()
         }
         Err(e) => internal_error(e),
@@ -731,7 +783,7 @@ pub(super) async fn api_admin_custom_button_put(
     h: HeaderMap,
     ApiJson(req): ApiJson<CustomButtonReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let label: String = req.label.unwrap_or_default().trim().chars().take(40).collect();
@@ -774,7 +826,7 @@ pub(super) async fn api_admin_custom_button_put(
 
 /// GET /api/admin/problems?kind=probe&limit=50&offset=0 — files needing manual attention.
 pub(super) async fn api_admin_problems(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<ProblemsQuery>) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let kind = q.kind.clone().unwrap_or_else(|| "probe".into());
@@ -835,7 +887,7 @@ pub(super) struct ProblemsQuery {
 }
 
 pub(super) async fn api_admin_stats(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let cfg = st.config();
@@ -888,7 +940,7 @@ pub(super) async fn api_admin_thumbnails_status(
     State(st): State<Arc<AppState>>,
     h: HeaderMap,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let cover_candidates = st.db.cover_candidate_count().unwrap_or(0);
@@ -920,7 +972,7 @@ pub(super) async fn api_admin_logs(
     h: HeaderMap,
     ApiQuery(q): ApiQuery<LogQuery>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let (logs, summary) = st.logs.filtered(log_level_param(&q));
@@ -933,7 +985,7 @@ pub(super) async fn api_admin_logs(
 }
 
 pub(super) async fn api_admin_logs_clear(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     st.logs.lines.clear();
@@ -947,7 +999,7 @@ pub(super) async fn api_admin_activity(
     h: HeaderMap,
     ApiQuery(q): ApiQuery<LogQuery>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let entries = st.activity.filtered(log_level_param(&q));
@@ -959,7 +1011,7 @@ pub(super) async fn api_admin_activity(
 }
 
 pub(super) async fn api_admin_activity_clear(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     st.activity.lines.clear();
@@ -980,7 +1032,7 @@ pub(super) async fn api_admin_log_limit(
     h: HeaderMap,
     ApiJson(req): ApiJson<LogLimitReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     if !(1..=5000).contains(&req.limit) {
@@ -994,8 +1046,9 @@ pub(super) async fn api_admin_log_limit(
 }
 
 /// Same as [`admin_activity`], but carries an i18n key so the client can render it in English.
-pub(super) fn admin_activity_k(st: &AppState, h: &HeaderMap, key: &str, args: Vec<String>, msg: impl Into<String>) {
+pub(super) async fn admin_activity_k(st: &AppState, h: &HeaderMap, key: &str, args: Vec<String>, msg: impl Into<String>) {
     let who = current_user(st, h)
+        .await
         .map(|u| u.username)
         .unwrap_or_else(|| "管理员".to_string());
     st.activity.info_k(&who, key, args, msg);

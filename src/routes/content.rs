@@ -2,7 +2,7 @@ use super::*;
 
 
 pub(super) async fn api_libraries(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let visible = st.visible_libraries(user.as_ref());
     let ids: Vec<String> = visible.iter().map(|l| l.id.clone()).collect();
     // One blocking hop for the whole list: media_count is a real COUNT(*) per library.
@@ -46,7 +46,7 @@ pub(super) fn parse_cursor(raw: &str) -> Option<(i64, i64)> {
 }
 
 pub(super) async fn api_feed(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<FeedQuery>) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let cfg = st.config();
     let allowed: Vec<String> = st
         .visible_libraries(user.as_ref())
@@ -102,10 +102,12 @@ pub(super) struct SearchQuery {
     q: String,
     limit: Option<usize>,
     offset: Option<usize>,
+    /// Cursor `{mtime}:{id}` from the previous response's next_cursor.
+    cursor: Option<String>,
 }
 
 pub(super) async fn api_search(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<SearchQuery>) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let cfg = st.config();
     let allowed: Vec<String> = st.visible_libraries(user.as_ref()).iter().map(|l| l.id.clone()).collect();
     let needle = q.q.trim().to_lowercase();
@@ -124,24 +126,43 @@ pub(super) async fn api_search(State(st): State<Arc<AppState>>, h: HeaderMap, Ap
     if offset > MAX_OFFSET {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": "分页偏移过大，请使用 cursor 继续翻页" }))).into_response();
     }
+    let cursor = match q.cursor.as_deref() {
+        Some(raw) => match parse_cursor(raw) {
+            Some(c) => Some(c),
+            None => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": "请求参数不合法" }))).into_response();
+            }
+        },
+        None => None,
+    };
     let db = st.db.clone();
-    let result = tokio::task::spawn_blocking(move || {
-        db.search_page(&allowed, &name_hit_libs, &needle, limit, offset)
+    let needle_c = needle.clone();
+    let allowed_c = allowed.clone();
+    let hits_c = name_hit_libs.clone();
+    let result = tokio::task::spawn_blocking(move || match cursor {
+        Some(after) => db.search_page_after(&allowed_c, &hits_c, &needle_c, limit, after),
+        None => db.search_page(&allowed_c, &hits_c, &needle_c, limit, offset),
     })
     .await
     .unwrap_or_else(|e| Err(anyhow::anyhow!("查询任务失败：{e}")));
     match result {
         Ok((rows, total)) => {
+            let full = rows.len() == limit;
+            let next_cursor = if full {
+                rows.last().map(|v| format!("{}:{}", v.mtime, v.id))
+            } else {
+                None
+            };
             let mut page: Vec<VideoDto> = rows.into_iter().map(|v| to_dto(&cfg, v)).collect();
             fill_progress(&st, user.as_ref(), &mut page);
-            Json(json!({ "videos": page, "total": total })).into_response()
+            Json(json!({ "videos": page, "total": total, "next_cursor": next_cursor })).into_response()
         }
         Err(e) => internal_error(e),
     }
 }
 
 pub(super) async fn api_folders(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let cfg = st.config();
     let allowed: Vec<String> = st.visible_libraries(user.as_ref()).iter().map(|l| l.id.clone()).collect();
     let counts = match st.db_blocking(move |db| db.folder_counts(&allowed)).await {
@@ -200,7 +221,7 @@ pub(super) struct CategoryQuery {
 }
 
 pub(super) async fn api_category(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<CategoryQuery>) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let cfg = st.config();
     let allowed: Vec<String> = st
         .visible_libraries(user.as_ref())
@@ -234,7 +255,7 @@ pub(super) struct LikesQuery {
 }
 
 pub(super) async fn api_likes(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<LikesQuery>) -> Response {
-    let Some(user) = current_user(&st, &h) else {
+    let Some(user) = current_user(&st, &h).await else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
     let cfg = st.config();
@@ -267,7 +288,7 @@ pub(super) struct HistoryQuery {
 }
 
 pub(super) async fn api_history(State(st): State<Arc<AppState>>, h: HeaderMap, ApiQuery(q): ApiQuery<HistoryQuery>) -> Response {
-    let Some(user) = current_user(&st, &h) else {
+    let Some(user) = current_user(&st, &h).await else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
     let cfg = st.config();
@@ -321,7 +342,7 @@ pub(super) async fn api_likes_delete(
     h: HeaderMap,
     ApiJson(req): ApiJson<DeleteReq>,
 ) -> Response {
-    let Some(user) = current_user(&st, &h) else {
+    let Some(user) = current_user(&st, &h).await else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
     if !valid_delete_ids(&req) {
@@ -350,7 +371,7 @@ pub(super) async fn api_history_delete(
     h: HeaderMap,
     ApiJson(req): ApiJson<DeleteReq>,
 ) -> Response {
-    let Some(user) = current_user(&st, &h) else {
+    let Some(user) = current_user(&st, &h).await else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
     if !valid_delete_ids(&req) {
@@ -370,7 +391,7 @@ pub(super) struct LikeReq {
 }
 
 pub(super) async fn api_media_one(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let cfg = st.config();
     match authorized_ready_media(&st, user.as_ref(), id) {
         Some((media, _)) => {
@@ -383,7 +404,7 @@ pub(super) async fn api_media_one(State(st): State<Arc<AppState>>, h: HeaderMap,
 }
 
 pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJson(req): ApiJson<LikeReq>) -> Response {
-    let Some(user) = current_user(&st, &h) else {
+    let Some(user) = current_user(&st, &h).await else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
     let mid = req.media_id;
@@ -412,7 +433,7 @@ pub(super) async fn api_like(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJ
 }
 
 pub(super) async fn api_view(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJson(req): ApiJson<LikeReq>) -> Response {
-    if let Some(user) = current_user(&st, &h) {
+    if let Some(user) = current_user(&st, &h).await {
         // Only record videos visible to the user; invisible or nonexistent ids are ignored.
         let visible: Vec<String> = st
             .visible_libraries(Some(&user))

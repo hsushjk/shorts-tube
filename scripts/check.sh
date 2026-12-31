@@ -3,16 +3,23 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# cargo/rustup usually live in ~/.cargo/bin, which a non-login shell may not have on PATH.
+export PATH="${CARGO_HOME:-${HOME:-/root}/.cargo}/bin:/root/.cargo/bin:$PATH"
+
 echo "== node --check web/static/*.js (as ES modules) =="
 tmp="$(mktemp -d)"
-for f in web/static/*.js; do
-  base="$(basename "$f" .js)"
+while IFS= read -r -d '' f; do
+  base="$(echo "${f#web/static/}" | tr '/' '_' | sed 's/\.js$//')"
   cp "$f" "$tmp/$base.mjs"
   node --check "$tmp/$base.mjs"
-done
+done < <(find web/static -name '*.js' -print0)
 rm -rf "$tmp"
 if [ -f tests/e2e.mjs ]; then node --check tests/e2e.mjs; fi
 echo "JS OK"
+
+echo "== frontend node tests =="
+node tests/i18n-catalog.mjs
+node tests/frontend-modules.mjs
 
 echo "== eslint web/static =="
 if [ ! -d web/node_modules ]; then

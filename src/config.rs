@@ -16,6 +16,25 @@ pub struct Config {
     pub libraries: Vec<Library>,
     #[serde(default)]
     pub media: Media,
+    #[serde(default)]
+    pub logging: Logging,
+}
+
+/// Optional on-disk logging. Off by default: logs stay in memory only.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Logging {
+    /// Write pipeline and activity logs to JSON lines under `<data_dir>/<dir>`.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Subdirectory of data_dir (created on demand; must not be an absolute path or contain `..`).
+    #[serde(default = "default_log_dir")]
+    pub dir: String,
+    /// Rotate a log file once it would exceed this size (bytes, 4 KiB..1 GiB).
+    #[serde(default = "default_log_max_bytes")]
+    pub max_file_bytes: u64,
+    /// Number of files kept per log kind (current + rotated backups, 1..50).
+    #[serde(default = "default_log_max_files")]
+    pub max_files: usize,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -89,6 +108,9 @@ fn default_transcode_height() -> u32 { 720 }
 fn default_idle_scan_enabled() -> bool { true }
 fn default_idle_scan_start() -> String { "02:00".into() }
 fn default_idle_scan_end() -> String { "06:00".into() }
+fn default_log_dir() -> String { "logs".into() }
+fn default_log_max_bytes() -> u64 { 2 * 1024 * 1024 }
+fn default_log_max_files() -> usize { 5 }
 fn default_exts() -> Vec<String> {
     // Browser-playable containers plus common containers available with on-demand transcoding.
     [
@@ -119,6 +141,28 @@ impl Default for Branding {
         }
     }
 }
+impl Default for Logging {
+    fn default() -> Self {
+        Logging {
+            enabled: false,
+            dir: default_log_dir(),
+            max_file_bytes: default_log_max_bytes(),
+            max_files: default_log_max_files(),
+        }
+    }
+}
+
+impl Logging {
+    pub fn file_options(&self) -> crate::logs::FileLogOptions {
+        crate::logs::FileLogOptions {
+            enabled: self.enabled,
+            dir: PathBuf::from(self.dir.trim()),
+            max_file_bytes: self.max_file_bytes,
+            max_files: self.max_files,
+        }
+    }
+}
+
 impl Default for Media {
     fn default() -> Self {
         Media {
@@ -201,6 +245,22 @@ impl Config {
             m.remove("transcode_end");
             m.remove("ass_enabled");
         }
+        if self.logging.enabled
+            || self.logging.dir != default_log_dir()
+            || self.logging.max_file_bytes != default_log_max_bytes()
+            || self.logging.max_files != default_log_max_files()
+        {
+            let logging = doc
+                .entry("logging")
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+            let l = logging
+                .as_table_mut()
+                .ok_or_else(|| anyhow::anyhow!("logging 配置不是表"))?;
+            l["enabled"] = toml_edit::value(self.logging.enabled);
+            l["dir"] = toml_edit::value(self.logging.dir.clone());
+            l["max_file_bytes"] = toml_edit::value(self.logging.max_file_bytes as i64);
+            l["max_files"] = toml_edit::value(self.logging.max_files as i64);
+        }
         if doc.get("branding").is_some() || !self.branding.tagline.is_empty() {
             let branding = doc
                 .entry("branding")
@@ -264,6 +324,18 @@ impl Config {
             if chrono::NaiveTime::parse_from_str(v.trim(), "%H:%M").is_err() {
                 return Err(format!("{label}时间需为 HH:MM（当前 {v}）"));
             }
+        }
+        let dir = self.logging.dir.trim();
+        if dir.is_empty() || Path::new(dir).is_absolute()
+            || dir.split(['/', '\\']).any(|seg| seg == "..")
+        {
+            return Err("日志目录需为数据目录下的相对路径，且不能包含 ..".into());
+        }
+        if !(4096..=1024 * 1024 * 1024).contains(&self.logging.max_file_bytes) {
+            return Err("单个日志文件上限需在 4 KiB 到 1 GiB 之间".into());
+        }
+        if !(1..=50).contains(&self.logging.max_files) {
+            return Err("日志文件保留数量需在 1-50 之间".into());
         }
         let mut seen = std::collections::HashSet::new();
         for lib in &self.libraries {

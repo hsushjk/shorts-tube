@@ -69,27 +69,42 @@ export async function doSearch(page = 1) {
   const body = $("searchBody");
   const pager = $("searchPager");
   if (!q) {
-    state.search = { q: "", page: 1, total: 0, videos: [] };
+    state.search = { q: "", page: 1, total: 0, videos: [], cursors: [null] };
     body.innerHTML = `<div class="empty-hint">输入关键词，匹配标题、分区或目录路径。</div>`;
     pager.hidden = true;
     renderSearchHist();
     return;
   }
-  if (page === 1) pushSearchHist(q);
+  // Page 1 starts a fresh cursor chain; later pages reuse the cursor returned for that page so
+  // deep pages never fall back to a large OFFSET scan on the server.
+  if (page <= 1) {
+    pushSearchHist(q);
+    state.search.cursors = [null];
+    page = 1;
+  } else {
+    const cursor = (state.search.cursors || [])[page - 1];
+    if (!cursor) {
+      body.innerHTML = `<div class="empty-hint">没有更多结果了。</div>`;
+      return;
+    }
+  }
   const hist = $("searchHist");
   if (hist) hist.hidden = true;
   state.search.q = q;
   state.search.page = page;
   body.innerHTML = `<div class="empty-hint">搜索中…</div>`;
   try {
-    const offset = (page - 1) * PAGE_SIZE;
-    const d = await api(`/api/search?q=${encodeURIComponent(q)}&limit=${PAGE_SIZE}&offset=${offset}`);
+    const cursor = (state.search.cursors || [])[page - 1];
+    const qs = `q=${encodeURIComponent(q)}&limit=${PAGE_SIZE}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`;
+    const d = await api(`/api/search?${qs}`);
     if (seq !== searchSeq) return;
     const videos = d.videos || [];
     state.search.total = d.total || 0;
     state.search.videos = videos;
+    state.search.cursors = state.search.cursors || [null];
+    state.search.cursors[page] = d.next_cursor || null;
     renderResCards(body, videos, `没有找到「${q}」相关的视频。`);
-    renderPager(pager, page, state.search.total, (p) => doSearch(p));
+    renderPager(pager, page, state.search.total, (p) => doSearch(p), !!d.next_cursor);
   } catch (e) {
     if (seq !== searchSeq) return;
     body.innerHTML = `<div class="empty-hint">${escapeHtml(e.message || "搜索失败")}</div>`;
@@ -97,17 +112,18 @@ export async function doSearch(page = 1) {
   }
 }
 
-export function renderPager(pagerEl, page, total, onPage) {
+export function renderPager(pagerEl, page, total, onPage, hasNext = null) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   if (total <= PAGE_SIZE) {
     pagerEl.hidden = true;
     pagerEl.innerHTML = "";
     return;
   }
+  const canNext = hasNext === null ? page < pages : !!hasNext && page < pages;
   pagerEl.hidden = false;
   pagerEl.innerHTML = `<button class="pg-btn" data-pg="prev" ${page <= 1 ? "disabled" : ""}>上一页</button>
     <span class="pg-info">第 ${page} / ${pages} 页</span>
-    <button class="pg-btn" data-pg="next" ${page >= pages ? "disabled" : ""}>下一页</button>`;
+    <button class="pg-btn" data-pg="next" ${canNext ? "" : "disabled"}>下一页</button>`;
   pagerEl.querySelectorAll(".pg-btn").forEach((b) => {
     b.addEventListener("click", () => {
       if (b.disabled) return;

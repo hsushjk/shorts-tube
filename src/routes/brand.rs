@@ -106,7 +106,7 @@ pub(super) async fn serve_brand_icon_512(State(st): State<Arc<AppState>>) -> Res
 }
 
 pub(super) async fn api_admin_branding_get(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let cfg = st.config();
@@ -158,7 +158,7 @@ pub(super) async fn api_admin_branding_put(
     h: HeaderMap,
     ApiJson(req): ApiJson<BrandingReq>,
 ) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     if let Some(name) = req.name {
@@ -228,7 +228,7 @@ pub(super) async fn api_admin_branding_put(
 }
 
 pub(super) async fn api_admin_branding_reset(State(st): State<Arc<AppState>>, h: HeaderMap) -> Response {
-    if let Err(r) = require_admin(&st, &h) {
+    if let Err(r) = require_admin(&st, &h).await {
         return r;
     }
     let dir = st.data_dir.join("brand");

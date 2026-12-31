@@ -1,11 +1,22 @@
-//! In-memory ring buffers for the admin page: pipeline logs and the activity feed.
+//! Logs for the admin page: pipeline logs and the activity feed.
 //!
-//! Nothing is written to disk. Both buffers keep a bounded number of the newest records
-//! (default 500) and drop the oldest record whenever the limit is exceeded.
+//! Records always live in bounded in-memory ring buffers (default 500 per buffer, oldest
+//! dropped first). Writing them to disk is opt-in (`[logging] enabled = true`): when enabled,
+//! every record is also appended as one JSON line to `<data_dir>/<logging.dir>/pipeline.log`
+//! or `activity.log` by a dedicated writer thread, rotating at `max_file_bytes` and keeping
+//! at most `max_files` files per kind. When disabled (the default) nothing is written to disk.
+//! Disk errors never block or fail request handling: lines are dropped and counted.
 
-use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 /// Default capacity of each in-memory buffer.
 pub const DEFAULT_LOG_LIMIT: usize = 500;
@@ -14,28 +25,28 @@ pub const LEVEL_INFO: &str = "info";
 pub const LEVEL_WARN: &str = "warn";
 pub const LEVEL_ERROR: &str = "error";
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LogEntry {
     pub ts: String,
     pub level: String,
     pub msg: String,
     /// i18n key for the message ("scan.done"); empty for free-form text.
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
     /// Positional arguments for `key` ({0}, {1}, ...).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActivityEntry {
     pub ts: String,
     pub level: String,
     pub who: String,
     pub msg: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
 }
 
@@ -114,6 +125,220 @@ impl<T: Clone> LogBuffer<T> {
     }
 }
 
+/// Disk settings for the optional log files. `dir` is relative to `<data_dir>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileLogOptions {
+    pub enabled: bool,
+    pub dir: PathBuf,
+    pub max_file_bytes: u64,
+    pub max_files: usize,
+}
+
+impl Default for FileLogOptions {
+    fn default() -> Self {
+        Self { enabled: false, dir: PathBuf::from("logs"), max_file_bytes: 2 * 1024 * 1024, max_files: 5 }
+    }
+}
+
+const LOG_KINDS: [&str; 2] = ["pipeline", "activity"];
+const LOG_QUEUE: usize = 1024;
+
+enum FileCmd {
+    Line(&'static str, String),
+    Reconfigure(FileLogOptions),
+    /// Acknowledge once every line queued before this command has been written.
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+struct WriterFile {
+    file: File,
+    bytes: u64,
+}
+
+struct Writer {
+    base: PathBuf,
+    opts: FileLogOptions,
+    files: [Option<WriterFile>; 2],
+}
+
+impl Writer {
+    fn open(&mut self, idx: usize) -> std::io::Result<()> {
+        let dir = self.base.join(&self.opts.dir);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.log", LOG_KINDS[idx]));
+        let file = OpenOptions::new().create(true).append(true).open(&path)?;
+        let bytes = file.metadata().map(|m| m.len()).unwrap_or(0);
+        self.files[idx] = Some(WriterFile { file, bytes });
+        Ok(())
+    }
+
+    fn rotate(&mut self, idx: usize) -> std::io::Result<()> {
+        self.files[idx] = None;
+        let dir = self.base.join(&self.opts.dir);
+        let name = LOG_KINDS[idx];
+        // max_files counts the current file plus rotated backups.
+        let backups = self.opts.max_files.max(1) - 1;
+        let current = dir.join(format!("{name}.log"));
+        if backups == 0 {
+            let _ = std::fs::remove_file(&current);
+        } else {
+            let _ = std::fs::remove_file(dir.join(format!("{name}.log.{backups}")));
+            for i in (1..backups).rev() {
+                let from = dir.join(format!("{name}.log.{i}"));
+                let to = dir.join(format!("{name}.log.{}", i + 1));
+                if from.exists() {
+                    let _ = std::fs::rename(&from, &to);
+                }
+            }
+            if current.exists() {
+                let _ = std::fs::rename(&current, dir.join(format!("{name}.log.1")));
+            }
+        }
+        self.open(idx)
+    }
+
+    fn write(&mut self, kind: &'static str, line: &str) {
+        if !self.opts.enabled {
+            return;
+        }
+        let Some(idx) = LOG_KINDS.iter().position(|k| *k == kind) else { return };
+        if self.files[idx].is_none() && self.open(idx).is_err() {
+            return;
+        }
+        let max = self.opts.max_file_bytes.max(4096);
+        let len = line.len() as u64 + 1;
+        let over = self.files[idx].as_ref().is_some_and(|f| f.bytes > 0 && f.bytes + len > max);
+        if over && self.rotate(idx).is_err() {
+            return;
+        }
+        if let Some(wf) = self.files[idx].as_mut() {
+            if wf.file.write_all(line.as_bytes()).is_ok() && wf.file.write_all(b"\n").is_ok() {
+                wf.bytes += len;
+            } else {
+                // Broken handle (disk full, file removed): drop it and retry on the next line.
+                self.files[idx] = None;
+            }
+        }
+    }
+}
+
+/// Optional asynchronous JSON-lines writer shared by the pipeline log and the activity feed.
+pub struct FileLog {
+    tx: SyncSender<FileCmd>,
+    enabled: AtomicBool,
+    dropped: AtomicU64,
+    handle: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl FileLog {
+    /// Starts the writer thread. Never fails: if the directory cannot be created the writer
+    /// simply retries per line and drops records it cannot write.
+    pub fn start(base_dir: PathBuf, opts: FileLogOptions) -> Arc<Self> {
+        let (tx, rx) = sync_channel::<FileCmd>(LOG_QUEUE);
+        let enabled = opts.enabled;
+        let mut writer = Writer { base: base_dir, opts, files: [None, None] };
+        let handle = std::thread::Builder::new()
+            .name("shortstube-log".into())
+            .spawn(move || {
+                for cmd in rx {
+                    match cmd {
+                        FileCmd::Line(kind, line) => writer.write(kind, &line),
+                        FileCmd::Reconfigure(opts) => {
+                            // Changing the directory or limits closes handles so they reopen lazily.
+                            writer.files = [None, None];
+                            writer.opts = opts;
+                        }
+                        FileCmd::Flush(ack) => {
+                            if let Some(f) = writer.files[0].as_mut() {
+                                let _ = f.file.flush();
+                            }
+                            if let Some(f) = writer.files[1].as_mut() {
+                                let _ = f.file.flush();
+                            }
+                            let _ = ack.send(());
+                        }
+                    }
+                }
+            })
+            .ok();
+        Arc::new(Self {
+            tx,
+            enabled: AtomicBool::new(enabled),
+            dropped: AtomicU64::new(0),
+            handle: Mutex::new(handle),
+        })
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    /// Applies new options: toggles the enabled flag immediately and asks the writer thread to
+    /// switch directory/limits. Cheap enough to call from a request handler.
+    pub fn reconfigure(&self, opts: FileLogOptions) {
+        self.enabled.store(opts.enabled, Ordering::Relaxed);
+        let _ = self.tx.try_send(FileCmd::Reconfigure(opts));
+    }
+
+    /// Waits (bounded) until lines queued so far have been written. Used on shutdown and in tests.
+    pub fn flush(&self) {
+        if !self.enabled() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        if self.tx.try_send(FileCmd::Flush(tx)).is_ok() {
+            let _ = rx.recv_timeout(std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// Queues one JSON line. Never blocks: if the queue is full the line is dropped and counted.
+    fn push(&self, kind: &'static str, line: String) {
+        if !self.enabled() {
+            return;
+        }
+        match self.tx.try_send(FileCmd::Line(kind, line)) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+}
+
+impl Drop for FileLog {
+    fn drop(&mut self) {
+        // Dropping `tx` ends the writer loop; wait so queued lines reach the file.
+        if let Some(h) = self.handle.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            // tx is still alive inside self, so the loop would wait forever; mark a sentinel by
+            // replacing tx with a fresh channel whose receiver is dropped immediately.
+            let (dead_tx, dead_rx) = sync_channel::<FileCmd>(1);
+            drop(dead_rx);
+            self.tx = dead_tx;
+            let _ = h.join();
+        }
+    }
+}
+
+/// Reads the newest `limit` parseable JSON lines from `<base>/<dir>/<kind>.log` (oldest first).
+/// Used at startup so a restart with logging enabled shows recent history again.
+pub fn load_recent<T: DeserializeOwned>(base: &Path, dir: &Path, kind: &str, limit: usize) -> Vec<T> {
+    let path = base.join(dir).join(format!("{kind}.log"));
+    let Ok(raw) = std::fs::read_to_string(&path) else { return Vec::new() };
+    let mut out: Vec<T> = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<T>(l).ok())
+        .collect();
+    if out.len() > limit {
+        out.drain(0..out.len() - limit);
+    }
+    out
+}
+
 /// Shared in-memory logs for one pipeline run: the live log plus the final summary lists.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PipelineLogSummary {
@@ -150,6 +375,7 @@ fn push_capped(list: &mut Vec<Msg>, dropped: &mut usize, mut msg: Msg) {
 pub struct PipelineLogs {
     pub lines: LogBuffer<LogEntry>,
     pub summary: Mutex<PipelineLogSummary>,
+    file: Mutex<Option<Arc<FileLog>>>,
 }
 
 impl Default for PipelineLogs {
@@ -163,6 +389,19 @@ impl PipelineLogs {
         Self {
             lines: LogBuffer::with_limit(limit),
             summary: Mutex::new(PipelineLogSummary::default()),
+            file: Mutex::new(None),
+        }
+    }
+
+    /// Attaches the optional disk writer (existing records in the file are loaded by the caller).
+    pub fn attach_file(&self, file: Arc<FileLog>) {
+        *self.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    }
+
+    /// Restores records read from the log file at startup, oldest first.
+    pub fn restore(&self, entries: Vec<LogEntry>) {
+        for e in entries {
+            self.lines.push(e);
         }
     }
 
@@ -184,7 +423,13 @@ impl PipelineLogs {
             key: msg.key.clone(),
             args: msg.args.clone(),
         };
-        self.lines.push(entry);
+        self.lines.push(entry.clone());
+        let file = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(f) = file {
+            if let Ok(line) = serde_json::to_string(&entry) {
+                f.push("pipeline", line);
+            }
+        }
         let mut sum = self.summary.lock().unwrap();
         sum.total += 1;
         match level {
@@ -236,9 +481,10 @@ impl PipelineLogs {
     }
 }
 
-/// Activity feed: login, playback, favorites and admin operations, in memory only.
+/// Activity feed: login, playback, favorites and admin operations.
 pub struct ActivityLog {
     pub lines: LogBuffer<ActivityEntry>,
+    file: Mutex<Option<Arc<FileLog>>>,
 }
 
 impl Default for ActivityLog {
@@ -249,7 +495,17 @@ impl Default for ActivityLog {
 
 impl ActivityLog {
     pub fn new(limit: usize) -> Self {
-        Self { lines: LogBuffer::with_limit(limit) }
+        Self { lines: LogBuffer::with_limit(limit), file: Mutex::new(None) }
+    }
+
+    pub fn attach_file(&self, file: Arc<FileLog>) {
+        *self.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+    }
+
+    pub fn restore(&self, entries: Vec<ActivityEntry>) {
+        for e in entries {
+            self.lines.push(e);
+        }
     }
 
     /// Activity entry with an i18n key (server Chinese text stays as the fallback).
@@ -263,14 +519,21 @@ impl ActivityLog {
             LEVEL_ERROR => LEVEL_ERROR,
             _ => LEVEL_INFO,
         };
-        self.lines.push(ActivityEntry {
+        let entry = ActivityEntry {
             ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
             level: level.to_string(),
             who: who.to_string(),
             msg: msg.msg,
             key: msg.key,
             args: msg.args,
-        });
+        };
+        self.lines.push(entry.clone());
+        let file = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(f) = file {
+            if let Ok(line) = serde_json::to_string(&entry) {
+                f.push("activity", line);
+            }
+        }
     }
 
     pub fn info_k(&self, who: &str, key: &str, args: Vec<String>, msg: impl Into<String>) {
@@ -356,5 +619,129 @@ mod tests {
         assert_eq!(sum.warnings.len(), SUMMARY_LIST_LIMIT);
         assert_eq!(sum.warnings[0].msg, "w5", "oldest five evicted");
         assert_eq!(sum.warnings_dropped, 5);
+    }
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("shortstube-logs-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn wait_for(path: &Path, want_at_least: usize) -> String {
+        for _ in 0..200 {
+            if let Ok(s) = std::fs::read_to_string(path) {
+                if s.lines().count() >= want_at_least {
+                    return s;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    #[test]
+    fn disabled_writes_nothing() {
+        let base = tmp_dir("off");
+        let opts = FileLogOptions { enabled: false, dir: PathBuf::from("logs"), ..Default::default() };
+        let fl = FileLog::start(base.clone(), opts);
+        let logs = PipelineLogs::new(10);
+        logs.attach_file(Arc::clone(&fl));
+        logs.info_k("", Vec::new(), "hello");
+        fl.flush();
+        drop(fl);
+        assert!(!base.join("logs/pipeline.log").exists(), "disabled logging must not create files");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn enabled_appends_json_lines_for_both_kinds() {
+        let base = tmp_dir("on");
+        let opts = FileLogOptions { enabled: true, dir: PathBuf::from("logs"), max_file_bytes: 1 << 20, max_files: 3 };
+        let fl = FileLog::start(base.clone(), opts.clone());
+        let logs = PipelineLogs::new(10);
+        let act = ActivityLog::new(10);
+        logs.attach_file(Arc::clone(&fl));
+        act.attach_file(Arc::clone(&fl));
+        logs.info_k("scan.start", vec!["x".into()], "开始扫描");
+        act.info_k("alice", "act.login", Vec::new(), "登录");
+        fl.flush();
+        let p = wait_for(&base.join("logs/pipeline.log"), 1);
+        let a = wait_for(&base.join("logs/activity.log"), 1);
+        let pe: LogEntry = serde_json::from_str(p.lines().next().unwrap()).unwrap();
+        assert_eq!(pe.key, "scan.start");
+        assert_eq!(pe.args, vec!["x".to_string()]);
+        let ae: ActivityEntry = serde_json::from_str(a.lines().next().unwrap()).unwrap();
+        assert_eq!(ae.who, "alice");
+        // Restart-time restore reads them back.
+        drop(logs);
+        drop(act);
+        drop(fl);
+        let restored: Vec<LogEntry> = load_recent(&base, &opts.dir, "pipeline", 10);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].msg, "开始扫描");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rotates_and_keeps_configured_files() {
+        let base = tmp_dir("rot");
+        let opts = FileLogOptions { enabled: true, dir: PathBuf::from("logs"), max_file_bytes: 4096, max_files: 3 };
+        let fl = FileLog::start(base.clone(), opts);
+        let logs = PipelineLogs::new(10);
+        logs.attach_file(Arc::clone(&fl));
+        // Each line is ~200 bytes; 100 lines force several rotations at 4 KiB.
+        for i in 0..100 {
+            logs.info_k("", Vec::new(), format!("line-{i:03}-{}", "x".repeat(150)));
+        }
+        fl.flush();
+        drop(logs);
+        drop(fl);
+        let dir = base.join("logs");
+        assert!(dir.join("pipeline.log").exists());
+        assert!(dir.join("pipeline.log.1").exists());
+        assert!(dir.join("pipeline.log.2").exists());
+        assert!(!dir.join("pipeline.log.3").exists(), "at most max_files files (current + 2 backups)");
+        for f in ["pipeline.log", "pipeline.log.1", "pipeline.log.2"] {
+            let len = std::fs::metadata(dir.join(f)).unwrap().len();
+            assert!(len <= 4096 + 4096, "{f} should stay near the limit, got {len}");
+        }
+        // No JSON line was cut in half: every line in every file parses.
+        for f in ["pipeline.log", "pipeline.log.1", "pipeline.log.2"] {
+            for line in std::fs::read_to_string(dir.join(f)).unwrap().lines() {
+                serde_json::from_str::<LogEntry>(line).expect("line must be complete JSON");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reconfigure_can_turn_logging_off_and_on() {
+        let base = tmp_dir("reconf");
+        let fl = FileLog::start(base.clone(), FileLogOptions { enabled: false, ..Default::default() });
+        let logs = PipelineLogs::new(10);
+        logs.attach_file(Arc::clone(&fl));
+        logs.info_k("", Vec::new(), "before");
+        fl.reconfigure(FileLogOptions { enabled: true, ..Default::default() });
+        assert!(fl.enabled());
+        logs.info_k("", Vec::new(), "after");
+        fl.flush();
+        let content = wait_for(&base.join("logs/pipeline.log"), 1);
+        assert!(content.contains("after"));
+        assert!(!content.contains("before"));
+        fl.reconfigure(FileLogOptions { enabled: false, ..Default::default() });
+        assert!(!fl.enabled());
+        logs.info_k("", Vec::new(), "off-again");
+        fl.flush();
+        std::thread::sleep(Duration::from_millis(50));
+        let content = std::fs::read_to_string(base.join("logs/pipeline.log")).unwrap();
+        assert!(!content.contains("off-again"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -14,6 +14,7 @@ mod db;
 mod logs;
 mod pipeline;
 mod presence;
+mod rate_limit;
 mod routes;
 mod scan;
 mod state;
@@ -88,17 +89,32 @@ async fn main() -> Result<()> {
     let web_dir = exe_dir.join("web");
     let web_dir = if web_dir.exists() { web_dir } else { PathBuf::from("web") };
 
+    // Optional log files (off by default): a dedicated writer thread appends JSON lines.
+    let log_opts = cfg.logging.file_options();
+    let file_log = logs::FileLog::start(data_dir.clone(), log_opts.clone());
+    let pipeline_logs = logs::PipelineLogs::new(logs::DEFAULT_LOG_LIMIT);
+    let activity_log = logs::ActivityLog::new(logs::DEFAULT_LOG_LIMIT);
+    if log_opts.enabled {
+        // Show recent history again after a restart.
+        pipeline_logs.restore(logs::load_recent(&data_dir, &log_opts.dir, "pipeline", logs::DEFAULT_LOG_LIMIT));
+        activity_log.restore(logs::load_recent(&data_dir, &log_opts.dir, "activity", logs::DEFAULT_LOG_LIMIT));
+    }
+    pipeline_logs.attach_file(Arc::clone(&file_log));
+    activity_log.attach_file(Arc::clone(&file_log));
+    tracing::info!("日志落盘: {}", if log_opts.enabled { "已开启" } else { "关闭（仅内存）" });
+
     let state = Arc::new(state::AppState {
         cfg_path: cfg_path.clone(),
         cfg: Arc::new(RwLock::new(Arc::new(cfg.clone()))),
         db: db.clone(),
         pipeline: Arc::new(pipeline::PipelineState::default()),
-        logs: Arc::new(logs::PipelineLogs::new(logs::DEFAULT_LOG_LIMIT)),
-        activity: Arc::new(logs::ActivityLog::new(logs::DEFAULT_LOG_LIMIT)),
+        logs: Arc::new(pipeline_logs),
+        activity: Arc::new(activity_log),
+        file_log,
         data_dir: data_dir.clone(),
         web_dir,
         presence: std::sync::Mutex::new(std::collections::HashMap::new()),
-        rate: std::sync::Mutex::new(std::collections::HashMap::new()),
+        rate: Default::default(),
         thumb_inflight: std::sync::Mutex::new(std::collections::HashSet::new()),
         thumb_gate: Arc::new(tokio::sync::Semaphore::new(
             cfg.media.thumb_workers.clamp(1, 8) as usize,
@@ -162,6 +178,7 @@ async fn main() -> Result<()> {
     // ffmpeg child does not outlive us, then flush the WAL.
     tracing::info!("HTTP 服务已停止，正在停止后台任务…");
     routes::stop_pipeline_for_shutdown(&state).await;
+    state.file_log.flush();
     state.db.checkpoint();
     tracing::info!("已退出");
     Ok(())

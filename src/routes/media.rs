@@ -23,7 +23,7 @@ pub(super) fn authorized_ready_media(st: &AppState, user: Option<&User>, media_i
 }
 
 pub(super) async fn stream_video(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let Some((media, path)) = authorized_media(&st, user.as_ref(), id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
@@ -49,7 +49,7 @@ pub(super) struct ProgressReq {
 
 /// Saves a resume position (signed-in users only; positions near the start or end are not stored).
 pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, ApiJson(req): ApiJson<ProgressReq>) -> Response {
-    let Some(user) = current_user(&st, &h) else {
+    let Some(user) = current_user(&st, &h).await else {
         return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "请先登录" }))).into_response();
     };
     if !req.position.is_finite() || !req.duration.is_finite() || req.position < 0.0 {
@@ -77,7 +77,7 @@ pub(super) async fn api_progress(State(st): State<Arc<AppState>>, h: HeaderMap, 
 }
 
 pub(super) async fn get_poster(State(st): State<Arc<AppState>>, h: HeaderMap, AxPath(id): AxPath<i64>) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let Some((_media, src_path)) = authorized_ready_media(&st, user.as_ref(), id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
@@ -145,7 +145,7 @@ pub(super) async fn get_ass(
     AxPath(id): AxPath<i64>,
     ApiQuery(q): ApiQuery<TrackQuery>,
 ) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
@@ -217,7 +217,7 @@ pub(super) async fn get_sub(
     h: HeaderMap,
     AxPath((id, idx)): AxPath<(i64, usize)>,
 ) -> Response {
-    let user = current_user(&st, &h);
+    let user = current_user(&st, &h).await;
     let Some((media, path)) = authorized_ready_media(&st, user.as_ref(), id) else {
         return (StatusCode::NOT_FOUND, Json(json!({ "error": "视频不存在" }))).into_response();
     };
